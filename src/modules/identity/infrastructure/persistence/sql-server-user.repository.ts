@@ -1,0 +1,199 @@
+import sql from 'mssql';
+
+import type { UserRepositoryPort } from '../../application/ports/user.repository.port.js';
+import type { TransactionContext } from '../../../../shared/application/ports/transaction-context.port.js';
+
+import { User } from '../../domain/user.entity.js';
+import { USER_STATUSES, type UserStatus } from '../../domain/user-status.js';
+
+import type { SqlServerConnection } from '../../../../shared/infrastructure/database/sql-server-connection.js';
+import { SqlServerTransactionContext } from '../../../../shared/infrastructure/database/sql-server-transaction-context.js';
+
+interface UserRow {
+  UserId: string;
+  Email: string;
+  NormalizedEmail: string;
+  DisplayName: string;
+  Status: string;
+}
+
+/**
+ * Adaptador de persistencia de usuarios para SQL Server.
+ *
+ * Implementa UserRepositoryPort y mantiene aislados los detalles
+ * de consultas SQL de la capa de aplicación.
+ */
+export class SqlServerUserRepository implements UserRepositoryPort {
+  public constructor(
+    private readonly database: SqlServerConnection
+  ) {}
+
+  public async findById(
+    userId: string,
+    context?: TransactionContext
+  ): Promise<User | null> {
+    const request = this.createRequest(context);
+
+    request.input('userId', sql.UniqueIdentifier, userId);
+
+    const result = await request.query<UserRow>(`
+      SELECT TOP (1)
+        [UserId],
+        [Email],
+        [NormalizedEmail],
+        [DisplayName],
+        [Status]
+      FROM [identity].[Users]
+      WHERE [UserId] = @userId;
+    `);
+
+    const row = result.recordset[0];
+
+    return row ? this.mapToDomain(row) : null;
+  }
+
+  public async findByNormalizedEmail(
+    normalizedEmail: string,
+    context?: TransactionContext
+  ): Promise<User | null> {
+    const request = this.createRequest(context);
+
+    request.input(
+      'normalizedEmail',
+      sql.NVarChar(320),
+      this.normalizeEmail(normalizedEmail)
+    );
+
+    const result = await request.query<UserRow>(`
+      SELECT TOP (1)
+        [UserId],
+        [Email],
+        [NormalizedEmail],
+        [DisplayName],
+        [Status]
+      FROM [identity].[Users]
+      WHERE [NormalizedEmail] = @normalizedEmail;
+    `);
+
+    const row = result.recordset[0];
+
+    return row ? this.mapToDomain(row) : null;
+  }
+
+  public async existsByNormalizedEmail(
+    normalizedEmail: string,
+    context?: TransactionContext
+  ): Promise<boolean> {
+    const request = this.createRequest(context);
+
+    request.input(
+      'normalizedEmail',
+      sql.NVarChar(320),
+      this.normalizeEmail(normalizedEmail)
+    );
+
+    const result = await request.query<{ Exists: boolean }>(`
+      SELECT CAST(
+        CASE
+          WHEN EXISTS (
+            SELECT 1
+            FROM [identity].[Users]
+            WHERE [NormalizedEmail] = @normalizedEmail
+          )
+          THEN 1
+          ELSE 0
+        END
+      AS bit) AS [Exists];
+    `);
+
+    return result.recordset[0]?.Exists === true;
+  }
+
+  public async save(
+    user: User,
+    context?: TransactionContext
+  ): Promise<void> {
+    const request = this.createRequest(context);
+
+    request
+      .input('userId', sql.UniqueIdentifier, user.id)
+      .input('email', sql.NVarChar(320), user.email)
+      .input('normalizedEmail', sql.NVarChar(320), user.normalizedEmail)
+      .input('displayName', sql.NVarChar(160), user.displayName)
+      .input('status', sql.VarChar(40), user.status);
+
+    await request.query(`
+      INSERT INTO [identity].[Users]
+        (
+          [UserId],
+          [Email],
+          [NormalizedEmail],
+          [DisplayName],
+          [Status]
+        )
+      VALUES
+        (
+          @userId,
+          @email,
+          @normalizedEmail,
+          @displayName,
+          @status
+        );
+    `);
+  }
+
+  /**
+   * Convierte una fila SQL en una entidad de dominio.
+   *
+   * Se comprueba el estado y la normalización del correo para evitar
+   * introducir datos inconsistentes en la aplicación.
+   */
+  private mapToDomain(row: UserRow): User {
+    if (!USER_STATUSES.includes(row.Status as UserStatus)) {
+      throw new Error(
+        `La base de datos devolvió un estado de usuario no reconocido: ${row.Status}.`
+      );
+    }
+
+    const user = User.create({
+      id: row.UserId,
+      email: row.Email,
+      displayName: row.DisplayName,
+      status: row.Status as UserStatus
+    });
+
+    if (user.normalizedEmail !== row.NormalizedEmail) {
+      throw new Error(
+        'El correo normalizado almacenado no coincide con la regla de dominio.'
+      );
+    }
+
+    return user;
+  }
+
+  private normalizeEmail(email: string): string {
+    return email.trim().toLocaleLowerCase('en-US');
+  }
+
+  /**
+   * Crea una solicitud SQL.
+   *
+   * Si existe un contexto, la solicitud utiliza la transacción compartida.
+   * De lo contrario, utiliza directamente el pool de conexiones.
+   */
+  private createRequest(
+    context?: TransactionContext
+  ): sql.Request {
+    if (context === undefined) {
+      return this.database.getPool().request();
+    }
+
+    if (!(context instanceof SqlServerTransactionContext)) {
+      throw new Error(
+        'El contexto de transacción proporcionado no pertenece a SQL Server.'
+      );
+    }
+
+    return new sql.Request(context.transaction);
+  }
+}
