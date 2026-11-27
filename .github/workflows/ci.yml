@@ -3,16 +3,21 @@ name: CI - Hortigen Auth
 on:
   push:
     branches:
-      - "**"
+      - main
+      - dev
   pull_request:
     branches:
-      - "**"
+      - main
+      - dev
   workflow_dispatch:
 
-# Cancela ejecuciones anteriores de la misma rama si subes un nuevo commit rápido
+# Evita ejecuciones duplicadas para la misma PR o rama.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
   NODE_ENV: test
@@ -45,15 +50,15 @@ jobs:
       - name: Install dependencies (clean install)
         run: npm ci
 
-      - name: TypeScript typecheck (tsc --noEmit)
+      - name: TypeScript typecheck
         id: typecheck
         run: npm run typecheck
 
-      - name: Build project (tsc -p tsconfig.json)
+      - name: Build project
         id: build
         run: npm run build
 
-      - name: Run unit & module tests (spec reporter)
+      - name: Run unit & module tests
         id: tests
         run: node --test --test-reporter=spec dist/tests
 
@@ -68,13 +73,10 @@ jobs:
           echo "Repositorio : ${{ github.repository }}"
           echo "Rama / Ref  : ${{ github.ref_name }} (${{ github.ref }})"
           echo "Commit      : ${{ github.sha }}"
-          echo "Autor       : ${{ github.actor }}"
+          echo "Actor       : ${{ github.actor }}"
           echo "------------------------------------------------------------"
           echo "Estado por etapa:"
           echo "  - Typecheck : ${{ steps.typecheck.outcome }}"
           echo "  - Build     : ${{ steps.build.outcome }}"
           echo "  - Tests     : ${{ steps.tests.outcome }}"
-          echo "------------------------------------------------------------"
-          echo "Revisa arriba el paso marcado con 'X' rojo para ver el archivo,"
-          echo "la línea y el error exacto (TypeScript, compilación o aserción)."
           echo "############################################################"
