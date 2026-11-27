@@ -1,6 +1,6 @@
 {
   "name": "hortigen-auth",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "API MODULAR DE IDENTIDAD Y CONTROL DE ACCESOS",
   "type": "module",
