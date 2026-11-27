@@ -1,0 +1,80 @@
+name: CI - Hortigen Auth
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+# Cancela ejecuciones anteriores de la misma rama si subes un nuevo commit rápido
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_ENV: test
+
+jobs:
+  verify:
+    name: Typecheck, Build & Tests (Node 26)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 26.13.1
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.13.1"
+          cache: "npm"
+
+      - name: Verify environment & versions
+        shell: bash
+        run: |
+          echo "=========================================="
+          echo "Rama / Ref : ${{ github.ref }}"
+          echo "Commit SHA : ${{ github.sha }}"
+          echo "Node.js    : $(node -v)"
+          echo "NPM        : $(npm -v)"
+          echo "=========================================="
+
+      - name: Install dependencies (clean install)
+        run: npm ci
+
+      - name: TypeScript typecheck (tsc --noEmit)
+        id: typecheck
+        run: npm run typecheck
+
+      - name: Build project (tsc -p tsconfig.json)
+        id: build
+        run: npm run build
+
+      - name: Run unit & module tests (spec reporter)
+        id: tests
+        run: node --test --test-reporter=spec dist/tests
+
+      - name: Failure diagnostic report
+        if: failure()
+        shell: bash
+        run: |
+          echo ""
+          echo "############################################################"
+          echo " FALLO DETECTADO EN EL WORKFLOW DE HORTIGEN-AUTH"
+          echo "############################################################"
+          echo "Repositorio : ${{ github.repository }}"
+          echo "Rama / Ref  : ${{ github.ref_name }} (${{ github.ref }})"
+          echo "Commit      : ${{ github.sha }}"
+          echo "Autor       : ${{ github.actor }}"
+          echo "------------------------------------------------------------"
+          echo "Estado por etapa:"
+          echo "  - Typecheck : ${{ steps.typecheck.outcome }}"
+          echo "  - Build     : ${{ steps.build.outcome }}"
+          echo "  - Tests     : ${{ steps.tests.outcome }}"
+          echo "------------------------------------------------------------"
+          echo "Revisa arriba el paso marcado con 'X' rojo para ver el archivo,"
+          echo "la línea y el error exacto (TypeScript, compilación o aserción)."
+          echo "############################################################"
