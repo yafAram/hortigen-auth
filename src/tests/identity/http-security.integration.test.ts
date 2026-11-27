@@ -1,3 +1,4 @@
+
 import assert from 'node:assert/strict';
 import { describe, test, type TestContext } from 'node:test';
 import type { AppConfig } from '../../app/config/environment.js';
@@ -13,6 +14,11 @@ interface HarnessOptions {
 interface TestState {
   pingCalls: number;
   closeCalls: number;
+}
+
+interface InvalidPayloadCase {
+  readonly name: string;
+  readonly payload: Record<string, unknown>;
 }
 
 function createTestConfig(databaseEnabled: boolean): AppConfig {
@@ -76,11 +82,12 @@ async function createHarness(
     },
   });
 
-  // Sonda de parser JSON: permite comprobar JSON malformado sin añadir
-  // endpoints de escritura a la aplicación real.
-  app.post('/__test/parser-probe', async () => ({ accepted: true }));
+  // Sonda de parser JSON para comprobar JSON malformado.
+  app.post('/__test/parser-probe', async () => ({
+    accepted: true,
+  }));
 
-  // Sonda de validación: reproduce las reglas de esquema de Fastify.
+  // Sonda de validación con un esquema estricto.
   app.post<{ Body: { name: string } }>(
     '/__test/schema-probe',
     {
@@ -116,7 +123,10 @@ async function createHarness(
 
   t.after(async () => {
     await app.close();
-    t.diagnostic(`[CLEANUP] Aplicación cerrada | database.close calls=${state.closeCalls}`);
+
+    t.diagnostic(
+      `[CLEANUP] Aplicación cerrada | database.close calls=${state.closeCalls}`,
+    );
   });
 
   return { app, state };
@@ -137,18 +147,26 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
     });
 
     diagnostic(t, 'Solicitando endpoint de liveness.');
+
     const response = await app.inject({
       method: 'GET',
       url: '/health/live',
     });
 
     diagnostic(t, `Respuesta recibida: HTTP ${response.statusCode}.`);
+
     assert.equal(response.statusCode, 200);
+
     assert.deepEqual(response.json(), {
       status: 'ok',
       service: 'hortigen-auth',
     });
-    assert.equal(state.pingCalls, 0, 'Liveness no debe consultar SQL.');
+
+    assert.equal(
+      state.pingCalls,
+      0,
+      'Liveness no debe consultar SQL.',
+    );
 
     diagnostic(t, 'PASS: proceso vivo; no se consultó la base de datos.');
   });
@@ -160,17 +178,23 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
     });
 
     diagnostic(t, 'Simulando una dependencia SQL disponible.');
+
     const response = await app.inject({
       method: 'GET',
       url: '/health/ready',
     });
 
     diagnostic(t, `Respuesta recibida: HTTP ${response.statusCode}.`);
+
     assert.equal(response.statusCode, 200);
+
     assert.deepEqual(response.json(), {
       status: 'ready',
-      dependencies: { database: 'connected' },
+      dependencies: {
+        database: 'connected',
+      },
     });
+
     assert.equal(state.pingCalls, 1);
 
     diagnostic(t, 'PASS: readiness confirmó la disponibilidad de SQL.');
@@ -183,19 +207,27 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
     });
 
     diagnostic(t, 'Probando modo sin base de datos configurada.');
+
     const response = await app.inject({
       method: 'GET',
       url: '/health/ready',
     });
 
     assert.equal(response.statusCode, 200);
+
     assert.deepEqual(response.json(), {
       status: 'ready',
-      dependencies: { database: 'disabled' },
+      dependencies: {
+        database: 'disabled',
+      },
     });
+
     assert.equal(state.pingCalls, 0);
 
-    diagnostic(t, 'PASS: SQL deshabilitado se informa explícitamente y no se invoca ping().');
+    diagnostic(
+      t,
+      'PASS: SQL deshabilitado se informa explícitamente y no se invoca ping().',
+    );
   });
 
   test('04. GET /health/ready devuelve 503 cuando SQL no está disponible', async (t) => {
@@ -205,19 +237,27 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
     });
 
     diagnostic(t, 'Simulando SQL desconectado.');
+
     const response = await app.inject({
       method: 'GET',
       url: '/health/ready',
     });
 
     assert.equal(response.statusCode, 503);
+
     assert.deepEqual(response.json(), {
       status: 'not_ready',
-      dependencies: { database: 'unavailable' },
+      dependencies: {
+        database: 'unavailable',
+      },
     });
+
     assert.equal(state.pingCalls, 1);
 
-    diagnostic(t, 'PASS: la API no se declara lista cuando SQL no responde.');
+    diagnostic(
+      t,
+      'PASS: la API no se declara lista cuando SQL no responde.',
+    );
   });
 
   test('05. Un error interno de SQL no expone detalles al consumidor HTTP', async (t) => {
@@ -226,18 +266,31 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
       pingBehavior: 'throws',
     });
 
-    diagnostic(t, 'Provocando un fallo controlado en la dependencia simulada.');
+    diagnostic(
+      t,
+      'Provocando un fallo controlado en la dependencia simulada.',
+    );
+
     const response = await app.inject({
       method: 'GET',
       url: '/health/ready',
     });
 
     const responseText = response.body;
+
     diagnostic(t, `Respuesta recibida: HTTP ${response.statusCode}.`);
 
     assert.equal(response.statusCode, 500);
-    assert.equal(response.json().message, 'Ocurrió un error interno.');
-    assert.ok(!responseText.includes('INTERNAL_DATABASE_DIAGNOSTIC_SENTINEL'));
+
+    assert.equal(
+      response.json().message,
+      'Ocurrió un error interno.',
+    );
+
+    assert.ok(
+      !responseText.includes('INTERNAL_DATABASE_DIAGNOSTIC_SENTINEL'),
+    );
+
     assert.ok(!responseText.toLowerCase().includes('stack'));
     assert.ok(!responseText.toLowerCase().includes('password'));
 
@@ -248,14 +301,20 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
     const { app } = await createHarness(t);
 
     diagnostic(t, 'Enviando body válido a la sonda de esquema.');
+
     const response = await app.inject({
       method: 'POST',
       url: '/__test/schema-probe',
-      headers: { 'content-type': 'application/json' },
-      payload: { name: 'HORTIGEN' },
+      headers: {
+        'content-type': 'application/json',
+      },
+      payload: {
+        name: 'HORTIGEN',
+      },
     });
 
     assert.equal(response.statusCode, 200);
+
     assert.deepEqual(response.json(), {
       accepted: true,
       nameLength: 8,
@@ -267,14 +326,35 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
   test('07. El esquema rechaza campos ausentes, tipos incorrectos y propiedades extra', async (t) => {
     const { app } = await createHarness(t);
 
-    const invalidPayloads: Array<{ name: string; payload: unknown }> = [
-      { name: 'campo obligatorio ausente', payload: {} },
-      { name: 'tipo incorrecto', payload: { name: 123 } },
-      { name: 'cadena por debajo del mínimo', payload: { name: 'AB' } },
-      { name: 'cadena por encima del máximo', payload: { name: 'A'.repeat(41) } },
+    const invalidPayloads: InvalidPayloadCase[] = [
+      {
+        name: 'campo obligatorio ausente',
+        payload: {},
+      },
+      {
+        name: 'tipo incorrecto',
+        payload: {
+          name: 123,
+        },
+      },
+      {
+        name: 'cadena por debajo del mínimo',
+        payload: {
+          name: 'AB',
+        },
+      },
+      {
+        name: 'cadena por encima del máximo',
+        payload: {
+          name: 'A'.repeat(41),
+        },
+      },
       {
         name: 'propiedad no permitida',
-        payload: { name: 'HORTIGEN', isAdmin: true },
+        payload: {
+          name: 'HORTIGEN',
+          isAdmin: true,
+        },
       },
       {
         name: 'intento de asignación masiva de privilegios',
@@ -288,12 +368,17 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
     ];
 
     for (const invalidCase of invalidPayloads) {
-      diagnostic(t, `Enviando caso inválido: ${invalidCase.name}.`);
+      diagnostic(
+        t,
+        `Enviando caso inválido: ${invalidCase.name}.`,
+      );
 
       const response = await app.inject({
         method: 'POST',
         url: '/__test/schema-probe',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+        },
         payload: invalidCase.payload,
       });
 
@@ -302,6 +387,7 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
         400,
         `El caso "${invalidCase.name}" debe rechazarse con HTTP 400.`,
       );
+
       assert.equal(
         response.json().message,
         'La solicitud no es válida.',
@@ -309,31 +395,49 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
       );
     }
 
-    diagnostic(t, `PASS: ${invalidPayloads.length} entradas inválidas fueron rechazadas.`);
+    diagnostic(
+      t,
+      `PASS: ${invalidPayloads.length} entradas inválidas fueron rechazadas.`,
+    );
   });
 
   test('08. El parser rechaza JSON malformado', async (t) => {
     const { app } = await createHarness(t);
 
     diagnostic(t, 'Enviando JSON truncado deliberadamente.');
+
     const response = await app.inject({
       method: 'POST',
       url: '/__test/parser-probe',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+      },
       payload: '{"name":',
     });
 
     assert.equal(response.statusCode, 400);
-    assert.equal(response.json().message, 'La solicitud no es válida.');
+
+    assert.equal(
+      response.json().message,
+      'La solicitud no es válida.',
+    );
+
     assert.ok(!response.body.includes('SyntaxError'));
 
-    diagnostic(t, 'PASS: JSON malformado rechazado sin filtrar detalles del parser.');
+    diagnostic(
+      t,
+      'PASS: JSON malformado rechazado sin filtrar detalles del parser.',
+    );
   });
 
   test('09. El límite predeterminado de body rechaza payloads excesivos', async (t) => {
     const { app } = await createHarness(t);
 
-    diagnostic(t, 'Enviando un body superior al límite predeterminado de Fastify (1 MiB).');
+    diagnostic(
+      t,
+      'Enviando un body superior al límite predeterminado de Fastify (1 MiB).',
+    );
+
     const oversizedPayload = JSON.stringify({
       data: 'A'.repeat(1024 * 1024 + 32),
     });
@@ -341,12 +445,18 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
     const response = await app.inject({
       method: 'POST',
       url: '/__test/parser-probe',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+      },
       payload: oversizedPayload,
     });
 
     assert.equal(response.statusCode, 413);
-    assert.equal(response.json().message, 'La solicitud no es válida.');
+
+    assert.equal(
+      response.json().message,
+      'La solicitud no es válida.',
+    );
 
     diagnostic(t, 'PASS: payload excesivo rechazado con HTTP 413.');
   });
@@ -355,7 +465,11 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
     const { app } = await createHarness(t);
 
     const attack = "' OR 1=1; DROP TABLE identity.Users;--";
-    diagnostic(t, 'Enviando una cadena de prueba SQLi como parámetro HTTP; no se ejecuta SQL.');
+
+    diagnostic(
+      t,
+      'Enviando una cadena de prueba SQLi como parámetro HTTP; no se ejecuta SQL.',
+    );
 
     const response = await app.inject({
       method: 'GET',
@@ -363,20 +477,29 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
     });
 
     assert.equal(response.statusCode, 200);
+
     assert.deepEqual(response.json(), {
       status: 'ok',
       service: 'hortigen-auth',
     });
+
     assert.ok(!response.body.includes(attack));
 
-    diagnostic(t, 'PASS: el parámetro no se refleja ni modifica el resultado del endpoint.');
+    diagnostic(
+      t,
+      'PASS: el parámetro no se refleja ni modifica el resultado del endpoint.',
+    );
   });
 
   test('11. Un payload XSS en query no se refleja en la respuesta', async (t) => {
     const { app } = await createHarness(t);
 
     const attack = '<script>alert("HORTIGEN_XSS_TEST")</script>';
-    diagnostic(t, 'Enviando payload XSS inocuo como parámetro de consulta.');
+
+    diagnostic(
+      t,
+      'Enviando payload XSS inocuo como parámetro de consulta.',
+    );
 
     const response = await app.inject({
       method: 'GET',
@@ -384,10 +507,17 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
     });
 
     assert.equal(response.statusCode, 200);
-    assert.ok(!response.body.includes('<script>'));
-    assert.ok(!response.body.includes('HORTIGEN_XSS_TEST'));
 
-    diagnostic(t, 'PASS: el payload XSS no se refleja en la respuesta JSON.');
+    assert.ok(!response.body.includes('<script>'));
+
+    assert.ok(
+      !response.body.includes('HORTIGEN_XSS_TEST'),
+    );
+
+    diagnostic(
+      t,
+      'PASS: el payload XSS no se refleja en la respuesta JSON.',
+    );
   });
 
   test('12. Rutas inexistentes y métodos no permitidos no acceden a recursos internos', async (t) => {
@@ -412,7 +542,10 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
     ];
 
     for (const probe of probes) {
-      diagnostic(t, `Probando ${probe.method} ${probe.url}.`);
+      diagnostic(
+        t,
+        `Probando ${probe.method} ${probe.url}.`,
+      );
 
       const response = await app.inject({
         method: probe.method,
@@ -423,28 +556,39 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
         response.statusCode >= 400 && response.statusCode < 500,
         `${probe.name} debe ser rechazado como solicitud no válida o ruta inexistente.`,
       );
+
       assert.ok(!response.body.includes('DB_PASSWORD'));
       assert.ok(!response.body.includes('INTERNAL_SECRET'));
     }
 
-    diagnostic(t, `PASS: ${probes.length} rutas/métodos no habilitados fueron rechazados.`);
+    diagnostic(
+      t,
+      `PASS: ${probes.length} rutas/métodos no habilitados fueron rechazados.`,
+    );
   });
 
   test('13. Los errores inesperados no revelan mensajes internos ni stack traces', async (t) => {
     const { app } = await createHarness(t);
 
-    diagnostic(t, 'Invocando una ruta de prueba que lanza una excepción interna.');
+    diagnostic(
+      t,
+      'Invocando una ruta de prueba que lanza una excepción interna.',
+    );
+
     const response = await app.inject({
       method: 'GET',
       url: '/__test/internal-error',
     });
 
     assert.equal(response.statusCode, 500);
+
+    const responseBody = response.json();
+
     assert.deepEqual(
       {
-        error: response.json().error,
-        message: response.json().message,
-        statusCode: response.json().statusCode,
+        error: responseBody.error,
+        message: responseBody.message,
+        statusCode: responseBody.statusCode,
       },
       {
         error: 'Internal Server Error',
@@ -452,9 +596,16 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
         statusCode: 500,
       },
     );
-    assert.ok(!response.body.includes('INTERNAL_SECRET_SENTINEL_DO_NOT_EXPOSE'));
+
+    assert.ok(
+      !response.body.includes('INTERNAL_SECRET_SENTINEL_DO_NOT_EXPOSE'),
+    );
+
     assert.ok(!response.body.includes('at '));
 
-    diagnostic(t, 'PASS: excepción controlada y respuesta genérica sin información sensible.');
+    diagnostic(
+      t,
+      'PASS: excepción controlada y respuesta genérica sin información sensible.',
+    );
   });
 });
