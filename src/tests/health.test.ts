@@ -4,7 +4,7 @@ import type { AppConfig } from '../app/config/environment.js';
 import { createApp } from '../app/composition-root/create-app.js';
 
 const testConfig: AppConfig = {
-  appName: 'hortigen-auth-test',
+  appName: 'hortigen-test',
   nodeEnv: 'test',
   host: '127.0.0.1',
   port: 3000,

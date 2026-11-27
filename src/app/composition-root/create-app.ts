@@ -39,7 +39,15 @@ export async function createApp(
         censor: '[REDACTED]'
       }
     },
-    disableRequestLogging: false,
+    ajv: {
+      customOptions:{
+        coerceTypes: false,
+        removeAdditional: false,
+        useDefaults: false,
+        strict: 'log'
+      }
+    },
+    disableRequestLogging: true,
     requestIdHeader: 'x-request-id',
     genReqId: () => randomUUID()
   });
