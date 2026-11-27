@@ -6,11 +6,11 @@ on:
       - main
       - dev
       - fix
-      - "fix/**"
   pull_request:
     branches:
       - main
       - dev
+      - fix
   workflow_dispatch:
 
 # Evita ejecuciones duplicadas para la misma PR o rama.
@@ -43,8 +43,8 @@ jobs:
         shell: bash
         run: |
           echo "=========================================="
-          echo "Rama / Ref : ${{ github.ref }}"
-          echo "Commit SHA : ${{ github.sha }}"
+          echo "Rama / Ref : ${GITHUB_REF}"
+          echo "Commit SHA : ${GITHUB_SHA}"
           echo "Node.js    : $(node -v)"
           echo "NPM        : $(npm -v)"
           echo "=========================================="
@@ -68,17 +68,34 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          echo ""
+          {
+            echo "## CI failure - Hortigen Auth"
+            echo ""
+            echo "- Repository: ${GITHUB_REPOSITORY}"
+            echo "- Branch/ref: ${GITHUB_REF_NAME} (${GITHUB_REF})"
+            echo "- Commit: ${GITHUB_SHA}"
+            echo "- Actor: ${GITHUB_ACTOR}"
+            echo "- Event: ${GITHUB_EVENT_NAME}"
+            echo "- Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo ""
+            echo "### Stage results"
+            echo "| Stage | Result |"
+            echo "|---|---|"
+            echo "| Typecheck | ${{ steps.typecheck.outcome }} |"
+            echo "| Build | ${{ steps.build.outcome }} |"
+            echo "| Tests | ${{ steps.tests.outcome }} |"
+            echo ""
+            echo "Open the failed step in the workflow run for the compiler/test diagnostic."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
           echo "############################################################"
-          echo " FALLO DETECTADO EN EL WORKFLOW DE HORTIGEN-AUTH"
-          echo "############################################################"
-          echo "Repositorio : ${{ github.repository }}"
-          echo "Rama / Ref  : ${{ github.ref_name }} (${{ github.ref }})"
-          echo "Commit      : ${{ github.sha }}"
-          echo "Actor       : ${{ github.actor }}"
-          echo "------------------------------------------------------------"
-          echo "Estado por etapa:"
-          echo "  - Typecheck : ${{ steps.typecheck.outcome }}"
-          echo "  - Build     : ${{ steps.build.outcome }}"
-          echo "  - Tests     : ${{ steps.tests.outcome }}"
+          echo " CI FAILURE - HORTIGEN AUTH"
+          echo "Repository : ${GITHUB_REPOSITORY}"
+          echo "Branch     : ${GITHUB_REF_NAME}"
+          echo "Commit     : ${GITHUB_SHA}"
+          echo "Event      : ${GITHUB_EVENT_NAME}"
+          echo "Typecheck  : ${{ steps.typecheck.outcome }}"
+          echo "Build      : ${{ steps.build.outcome }}"
+          echo "Tests      : ${{ steps.tests.outcome }}"
+          echo "Run URL    : ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           echo "############################################################"
