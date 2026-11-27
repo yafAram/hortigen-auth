@@ -42,12 +42,11 @@ function createTestConfig(databaseEnabled: boolean): AppConfig {
       connectionTimeoutMs: 1000,
       requestTimeoutMs: 1000,
     },
-
-jwt: {
-  issuer: 'https://auth.hortigen.local',
-  audience: 'hortigen-api',
-  publicKey: '',
-},
+    jwt: {
+    issuer: 'https://auth.hortigen.local',
+    audience: 'hortigen-api',
+    publicKey: '',
+    },
 
   };
 }
@@ -458,12 +457,17 @@ describe('HORTIGEN Auth | Pruebas HTTP, validación y seguridad', () => {
       payload: oversizedPayload,
     });
 
-    assert.equal(response.statusCode, 413);
+   assert.equal(
+  response.statusCode,
+  413,
+  'El servidor debe rechazar los payloads que superen el límite permitido.',
+);
 
-    assert.equal(
-      response.json().message,
-      'La solicitud no es válida.',
-    );
+assert.equal(
+  response.json().message,
+  'El contenido de la solicitud es demasiado grande.',
+  'Debe devolver un mensaje controlado que no revele información interna.',
+);
 
     diagnostic(t, 'PASS: payload excesivo rechazado con HTTP 413.');
   });
