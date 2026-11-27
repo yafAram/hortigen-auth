@@ -42,6 +42,13 @@ function createTestConfig(databaseEnabled: boolean): AppConfig {
       connectionTimeoutMs: 1000,
       requestTimeoutMs: 1000,
     },
+
+jwt: {
+  issuer: 'https://auth.hortigen.local',
+  audience: 'hortigen-api',
+  publicKey: '',
+},
+
   };
 }
 
