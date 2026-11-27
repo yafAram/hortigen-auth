@@ -1,0 +1,32 @@
+{
+  "name": "hortigen-auth",
+  "version": "0.2.0",
+  "private": true,
+  "description": "API MODULAR DE IDENTIDAD Y CONTROL DE ACCESOS",
+  "type": "module",
+  "engines": {
+    "node": ">=26.13.1 <27"
+  },
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && node --test dist/tests",
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "bootstrap:root": "tsx src/modules/identity/presentation/cli/bootstrap-root-admin.cli.ts"
+  },
+  "dependencies": {
+    "@inquirer/prompts": "^7.3.2",
+    "argon2": "^0.41.1",
+    "dotenv": "^16.4.7",
+    "fastify": "^5.0.0",
+    "mssql": "^11.0.1"
+  },
+  "devDependencies": {
+    "@types/mssql": "^12.3.1",
+    "@types/node": "^26.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.3"
+  }
+}

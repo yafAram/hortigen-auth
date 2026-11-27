@@ -1,0 +1,61 @@
+import { randomUUID } from 'node:crypto';
+import Fastify, { type FastifyInstance } from 'fastify';
+import type { AppConfig } from '../config/environment.js';
+import { SqlServerConnection } from '../../shared/infrastructure/database/sql-server-connection.js';
+import { registerErrorHandler } from '../../shared/presentation/http/error-handler.js';
+import { registerHealthRoutes } from '../../modules/health/presentation/health.routes.js';
+
+export interface DatabaseHealthPort {
+  ping(): Promise<boolean>;
+  close(): Promise<void>;
+}
+
+export interface AppDependencies {
+  readonly config: AppConfig;
+  readonly database?: DatabaseHealthPort;
+}
+
+/**
+ * Composition root: construye la aplicación e inyecta los adaptadores concretos.
+ */
+export async function createApp(
+  dependencies: AppDependencies
+): Promise<FastifyInstance> {
+  const { config } = dependencies;
+  const database: DatabaseHealthPort = dependencies.database ?? new SqlServerConnection(config.database);
+
+  const app = Fastify({
+    logger: {
+      level: config.logLevel,
+      redact: {
+        paths: [
+          'req.headers.authorization',
+          'req.headers.cookie',
+          'password',
+          'token',
+          'refreshToken',
+          'secret'
+        ],
+        censor: '[REDACTED]'
+      }
+    },
+    disableRequestLogging: false,
+    requestIdHeader: 'x-request-id',
+    genReqId: () => randomUUID()
+  });
+
+  registerErrorHandler(app);
+
+  await app.register(async (scope) => {
+    await registerHealthRoutes(scope, {
+      databaseEnabled: config.database.enabled,
+      databasePing: () => database.ping()
+    });
+  });
+
+  app.addHook('onClose', async () => {
+    await database.close();
+  });
+
+  return app;
+}
