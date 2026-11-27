@@ -1,0 +1,108 @@
+name: CI Failure Report - Hortigen Auth
+
+on:
+  workflow_run:
+    workflows:
+      - CI - Hortigen Auth
+    types:
+      - completed
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+jobs:
+  report-failure:
+    name: Create detailed CI failure issue
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Publish failure details
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const { owner, repo } = context.repo;
+
+            const { data } = await github.rest.actions.listJobsForWorkflowRun({
+              owner,
+              repo,
+              run_id: run.id,
+              per_page: 100
+            });
+
+            const failedJobs = data.jobs.filter(job => job.conclusion === 'failure');
+
+            const details = failedJobs.map(job => {
+              const failedSteps = (job.steps || [])
+                .filter(step => step.conclusion === 'failure')
+                .map(step => '- ' + step.name)
+                .join('\n');
+
+              return [
+                '### ' + job.name,
+                '',
+                '**Job conclusion:** ' + job.conclusion,
+                '**Job URL:** ' + job.html_url,
+                '',
+                '**Failed steps:**',
+                failedSteps || '- No individual failed step was reported.',
+                ''
+              ].join('\n');
+            }).join('\n');
+
+            const marker = 'Workflow run ID: ' + run.id;
+            const { data: existingIssues } = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: 'all',
+              per_page: 100
+            });
+
+            if (existingIssues.some(issue => !issue.pull_request && issue.body?.includes(marker))) {
+              core.info('A failure issue already exists for workflow run ' + run.id + '.');
+              return;
+            }
+
+            const body = [
+              '## Automated CI failure report',
+              '',
+              '**Repository:** ' + owner + '/' + repo,
+              '**Branch:** ' + run.head_branch,
+              '**Commit:** ' + run.head_sha,
+              '**Event:** ' + run.event,
+              '**Triggered by:** ' + (run.actor?.login || 'unknown'),
+              '**Workflow:** ' + run.name,
+              '**Run number:** ' + run.run_number,
+              '**Run URL:** ' + run.html_url,
+              '**Conclusion:** ' + run.conclusion,
+              '',
+              marker,
+              '',
+              '## Failed jobs and steps',
+              '',
+              details || 'GitHub did not report a failed job in the first page of results.',
+              '',
+              '## Repair procedure',
+              '',
+              '1. Reproduce the failure locally using the failed step output in the workflow run.',
+              '2. Switch to the shared `fix` branch and synchronize it with the affected `dev` commit.',
+              '3. Correct the issue and run `npm ci`, `npm run typecheck`, `npm run build`, and `node --test dist/tests`.',
+              '4. Push the repair to `fix` and open a Pull Request from `fix` into `dev`.',
+              '5. Merge only after CI passes; then open the Pull Request from `dev` into `main`.',
+              '',
+              '> This issue reports the failure; it does not move commits or modify branches automatically.'
+            ].join('\n');
+
+            const title = '[CI FAILURE] ' + run.head_branch + ' - run #' + run.run_number;
+
+            const issue = await github.rest.issues.create({
+              owner,
+              repo,
+              title,
+              body
+            });
+
+            core.notice('Created failure report: ' + issue.data.html_url);
