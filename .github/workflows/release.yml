@@ -6,12 +6,18 @@ on:
       - "v*.*.*"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
     name: Verify & Publish GitHub Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -26,7 +32,6 @@ jobs:
           cache: "npm"
 
       - name: Validate tag matches package.json version
-        id: version_check
         shell: bash
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#v}"
@@ -68,5 +73,4 @@ jobs:
           echo "Verifica que:"
           echo "1. El tag coincide exactamente con 'version' en package.json."
           echo "2. Typecheck, Build y Tests pasaron en verde."
-          echo "3. Los permisos de Actions tienen 'Read and write permissions'."
           echo "############################################################"
