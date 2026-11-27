@@ -1,0 +1,72 @@
+name: Release - Hortigen Auth
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Verify & Publish GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 26.13.1
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.13.1"
+          cache: "npm"
+
+      - name: Validate tag matches package.json version
+        id: version_check
+        shell: bash
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          echo "Tag version         : $TAG_VERSION"
+          echo "package.json version: $PKG_VERSION"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::El tag ($GITHUB_REF_NAME) no coincide con package.json ($PKG_VERSION)."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build project
+        run: npm run build
+
+      - name: Run tests
+        run: node --test --test-reporter=spec dist/tests
+
+      - name: Create GitHub Release with auto-generated notes
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Hortigen Auth ${{ github.ref_name }}"
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+
+      - name: Release failure diagnostic
+        if: failure()
+        shell: bash
+        run: |
+          echo "############################################################"
+          echo " ERROR AL GENERAR EL RELEASE ${{ github.ref_name }}"
+          echo "############################################################"
+          echo "Verifica que:"
+          echo "1. El tag coincide exactamente con 'version' en package.json."
+          echo "2. Typecheck, Build y Tests pasaron en verde."
+          echo "3. Los permisos de Actions tienen 'Read and write permissions'."
+          echo "############################################################"
