@@ -196,12 +196,12 @@ export function loadConfig(): AppConfig {
 
       name: readString(
         'DB_NAME',
-        'HORTIGEN_AUTH',
+        'HORTIGEN',
       ),
 
       user: readString(
         'DB_USER',
-        'sa',
+        'hortigen_app',
       ),
 
       password: readSecret(
