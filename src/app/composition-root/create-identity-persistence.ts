@@ -3,13 +3,17 @@ import type { UserRepositoryPort } from '../../modules/identity/application/port
 import type { UserCredentialRepositoryPort } from '../../modules/identity/application/ports/user-credential.repository.port.js';
 import type { UnitOfWorkPort } from '../../shared/application/ports/unit-of-work.port.js';
 
-import { SqlServerConnection } from '../../shared/infrastructure/database/sql-server-connection.js';
+import type { SqlServerConnection } from '../../shared/infrastructure/database/sql-server-connection.js';
 import { SqlServerUnitOfWork } from '../../shared/infrastructure/database/sql-server-unit-of-work.js';
+
 import { SqlServerUserRepository } from '../../modules/identity/infrastructure/persistence/sql-server-user.repository.js';
 import { SqlServerUserCredentialRepository } from '../../modules/identity/infrastructure/persistence/sql-server-user-credential.repository.js';
 
 /**
- * Contratos de persistencia disponibles para los casos de uso.
+ * Dependencias de persistencia del módulo Identity.
+ *
+ * Expone únicamente contratos de aplicación.
+ * Los casos de uso no necesitan conocer las clases SQL Server.
  */
 export interface IdentityPersistenceDependencies {
   readonly users: UserRepositoryPort;
@@ -18,9 +22,13 @@ export interface IdentityPersistenceDependencies {
 }
 
 /**
- * Construye los adaptadores de persistencia de Identity.
+ * Construye los adaptadores de persistencia del módulo Identity.
  *
- * Todos comparten la misma conexión SQL Server.
+ * Todos los adaptadores reciben la misma conexión SQL Server,
+ * permitiendo compartir el pool y gestionar transacciones.
+ *
+ * @param database Conexión SQL Server de la aplicación.
+ * @returns Implementaciones de los contratos de persistencia.
  */
 export function createIdentityPersistence(
   database: SqlServerConnection,
@@ -31,3 +39,4 @@ export function createIdentityPersistence(
     unitOfWork: new SqlServerUnitOfWork(database),
   };
 }
+

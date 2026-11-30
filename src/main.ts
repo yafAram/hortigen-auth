@@ -7,15 +7,15 @@ import { SqlServerConnection } from './shared/infrastructure/database/sql-server
  * Inicia la aplicación y administra su ciclo de vida.
  */
 async function main(): Promise<void> {
-  const config = loadConfig();
-
-  const database = new SqlServerConnection(
-    config.database,
-  );
-
+  let database: SqlServerConnection | null = null;
   let app: Awaited<ReturnType<typeof createApp>> | null = null;
 
   try {
+    // La configuración también queda protegida por el manejador.
+    const config = loadConfig();
+
+    database = new SqlServerConnection(config.database);
+
     /*
      * Si SQL está habilitado, debe conectarse antes
      * de aceptar tráfico HTTP.
@@ -27,14 +27,11 @@ async function main(): Promise<void> {
       database,
     });
 
-    /*
-     * Apagado controlado.
-     *
-     * Evita registrar múltiples procesos de apagado
-     * para la misma instancia.
-     */
     let isShuttingDown = false;
 
+    /**
+     * Ejecuta el apagado controlado de la aplicación.
+     */
     const shutdown = async (signal: string): Promise<void> => {
       if (isShuttingDown) {
         return;
@@ -60,15 +57,13 @@ async function main(): Promise<void> {
       }
     };
 
-    process.once(
-      'SIGINT',
-      () => void shutdown('SIGINT'),
-    );
+    process.once('SIGINT', () => {
+      void shutdown('SIGINT');
+    });
 
-    process.once(
-      'SIGTERM',
-      () => void shutdown('SIGTERM'),
-    );
+    process.once('SIGTERM', () => {
+      void shutdown('SIGTERM');
+    });
 
     const address = await app.listen({
       host: config.host,
@@ -84,18 +79,15 @@ async function main(): Promise<void> {
     );
   } catch (error) {
     /*
-     * Si Fastify llegó a crearse, su hook onClose
-     * administra la liberación de SQL.
+     * Si Fastify fue creado, su hook onClose administra
+     * el cierre de la conexión SQL.
      *
-     * Si createApp falló, su propio bloque catch
-     * ya intentó liberar los recursos.
-     *
-     * Si falló la conexión antes de crear Fastify,
-     * cerramos directamente el adaptador SQL.
+     * Si la conexión falló antes de crear Fastify,
+     * se cierra directamente.
      */
     if (app) {
       await app.close().catch(() => undefined);
-    } else {
+    } else if (database) {
       await database.close().catch(() => undefined);
     }
 
