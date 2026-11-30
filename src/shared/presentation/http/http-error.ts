@@ -37,4 +37,22 @@ export class HttpError extends Error {
       'Service Unavailable',
     );
   }
+
+
+static badRequest(): HttpError {
+  return new HttpError(
+    400,
+    'La información enviada no es válida.',
+    'Bad Request',
+  );
+}
+
+static conflict(): HttpError {
+  return new HttpError(
+    409,
+    'El recurso entra en conflicto con un registro existente.',
+    'Conflict',
+  );
+}
+
 }

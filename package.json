@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "npm run build && node --test dist/tests",
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
-    "bootstrap:root": "tsx src/modules/identity/presentation/cli/bootstrap-root-admin.cli.ts"
+    "bootstrap:root": "tsx src/modules/identity/presentation/cli/bootstrap-root-admin.cli.ts",
+    "test:security": "npm run build && node --test dist/tests/identity/create-user.use-case.test.js dist/tests/identity/create-user.http.integration.test.js dist/tests/identity/http-security.integration.test.js dist/tests/shared/rs256-authentication.test.js"
   },
   "dependencies": {
     "@inquirer/prompts": "^7.3.2",

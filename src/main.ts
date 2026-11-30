@@ -1,7 +1,15 @@
 
 import { loadConfig } from './app/config/environment.js';
+
 import { createApp } from './app/composition-root/create-app.js';
-import { SqlServerConnection } from './shared/infrastructure/database/sql-server-connection.js';
+
+import {
+  createIdentityHttpDependencies,
+} from './app/composition-root/create-identity-http-dependencies.js';
+
+import {
+  SqlServerConnection,
+} from './shared/infrastructure/database/sql-server-connection.js';
 
 /**
  * Inicia la aplicación y administra su ciclo de vida.
@@ -11,27 +19,23 @@ async function main(): Promise<void> {
   let app: Awaited<ReturnType<typeof createApp>> | null = null;
 
   try {
-    // La configuración también queda protegida por el manejador.
     const config = loadConfig();
 
     database = new SqlServerConnection(config.database);
 
-    /*
-     * Si SQL está habilitado, debe conectarse antes
-     * de aceptar tráfico HTTP.
-     */
     await database.connect();
+
+    // Construir los casos de uso y sus dependencias.
+    const identity = createIdentityHttpDependencies(database);
 
     app = await createApp({
       config,
       database,
+      identity,
     });
 
     let isShuttingDown = false;
 
-    /**
-     * Ejecuta el apagado controlado de la aplicación.
-     */
     const shutdown = async (signal: string): Promise<void> => {
       if (isShuttingDown) {
         return;
@@ -78,13 +82,6 @@ async function main(): Promise<void> {
       'HORTIGEN Auth iniciado',
     );
   } catch (error) {
-    /*
-     * Si Fastify fue creado, su hook onClose administra
-     * el cierre de la conexión SQL.
-     *
-     * Si la conexión falló antes de crear Fastify,
-     * se cierra directamente.
-     */
     if (app) {
       await app.close().catch(() => undefined);
     } else if (database) {
