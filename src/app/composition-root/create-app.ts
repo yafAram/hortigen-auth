@@ -1,7 +1,20 @@
+
 import { randomUUID } from 'node:crypto';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, {
+  LogController,
+  type FastifyInstance,
+} from 'fastify';
+
 import type { AppConfig } from '../config/environment.js';
+
 import { SqlServerConnection } from '../../shared/infrastructure/database/sql-server-connection.js';
+
+import {
+  Rs256JwtTokenVerifier,
+  UnavailableTokenVerifier,
+} from '../../shared/infrastructure/cryptography/rs256-jwt-token-verifier.js';
+
+import { createSecurityGuards } from '../../shared/presentation/http/authentication-guard.js';
 import { registerErrorHandler } from '../../shared/presentation/http/error-handler.js';
 import { registerHealthRoutes } from '../../modules/health/presentation/health.routes.js';
 
@@ -16,13 +29,19 @@ export interface AppDependencies {
 }
 
 /**
- * Composition root: construye la aplicación e inyecta los adaptadores concretos.
+ * Composition Root HTTP.
+ *
+ * Configura Fastify, seguridad, rutas y ciclo de vida
+ * de la infraestructura compartida.
  */
 export async function createApp(
-  dependencies: AppDependencies
+  dependencies: AppDependencies,
 ): Promise<FastifyInstance> {
   const { config } = dependencies;
-  const database: DatabaseHealthPort = dependencies.database ?? new SqlServerConnection(config.database);
+
+  const database: DatabaseHealthPort =
+    dependencies.database ??
+    new SqlServerConnection(config.database);
 
   const app = Fastify({
     logger: {
@@ -34,36 +53,60 @@ export async function createApp(
           'password',
           'token',
           'refreshToken',
-          'secret'
+          'secret',
         ],
-        censor: '[REDACTED]'
-      }
+        censor: '[REDACTED]',
+      },
     },
+
     ajv: {
-      customOptions:{
+      customOptions: {
         coerceTypes: false,
         removeAdditional: false,
         useDefaults: false,
-        strict: 'log'
-      }
+        strict: 'log',
+      },
     },
-    disableRequestLogging: true,
+
+    logController: new LogController({
+      disableRequestLogging: true,
+    }),
+
     requestIdHeader: 'x-request-id',
-    genReqId: () => randomUUID()
+    genReqId: () => randomUUID(),
   });
 
-  registerErrorHandler(app);
-
-  await app.register(async (scope) => {
-    await registerHealthRoutes(scope, {
-      databaseEnabled: config.database.enabled,
-      databasePing: () => database.ping()
-    });
-  });
-
+  // Registrar inmediatamente para garantizar el cierre
+  // aunque falle una etapa posterior de composición.
   app.addHook('onClose', async () => {
     await database.close();
   });
 
-  return app;
+  try {
+    registerErrorHandler(app);
+
+    const tokenVerifier =
+      config.jwt.publicKey.trim().length > 0
+        ? await Rs256JwtTokenVerifier.create(config.jwt)
+        : new UnavailableTokenVerifier();
+
+    app.decorateRequest('auth', null);
+
+    app.decorate(
+      'security',
+      createSecurityGuards(tokenVerifier),
+    );
+
+    await app.register(async (scope) => {
+      await registerHealthRoutes(scope, {
+        databaseEnabled: config.database.enabled,
+        databasePing: () => database.ping(),
+      });
+    });
+
+    return app;
+  } catch (error) {
+    await app.close().catch(() => undefined);
+    throw error;
+  }
 }

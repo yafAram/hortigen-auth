@@ -3,12 +3,20 @@ import assert from 'node:assert/strict';
 import type { AppConfig } from '../app/config/environment.js';
 import { createApp } from '../app/composition-root/create-app.js';
 
+
 const testConfig: AppConfig = {
   appName: 'hortigen-test',
   nodeEnv: 'test',
   host: '127.0.0.1',
   port: 3000,
   logLevel: 'silent',
+
+  jwt: {
+    issuer: 'https://auth.hortigen.local',
+    audience: 'hortigen-api',
+    publicKey: '',
+  },
+
   database: {
     enabled: false,
     server: 'localhost',
@@ -21,9 +29,10 @@ const testConfig: AppConfig = {
     poolMax: 10,
     poolMin: 0,
     connectionTimeoutMs: 15000,
-    requestTimeoutMs: 15000
-  }
+    requestTimeoutMs: 15000,
+  },
 };
+
 
 test('GET /health/live responde 200 y estado ok', async (t) => {
   const app = await createApp({ config: testConfig });
