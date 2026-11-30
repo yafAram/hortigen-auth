@@ -1,6 +1,9 @@
 
 import { randomUUID } from 'node:crypto';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, {
+  LogController,
+  type FastifyInstance,
+} from 'fastify';
 
 import type { AppConfig } from '../config/environment.js';
 
@@ -11,17 +14,9 @@ import {
   UnavailableTokenVerifier,
 } from '../../shared/infrastructure/cryptography/rs256-jwt-token-verifier.js';
 
-import {
-  createSecurityGuards,
-} from '../../shared/presentation/http/authentication-guard.js';
-
-import {
-  registerErrorHandler,
-} from '../../shared/presentation/http/error-handler.js';
-
-import {
-  registerHealthRoutes,
-} from '../../modules/health/presentation/health.routes.js';
+import { createSecurityGuards } from '../../shared/presentation/http/authentication-guard.js';
+import { registerErrorHandler } from '../../shared/presentation/http/error-handler.js';
+import { registerHealthRoutes } from '../../modules/health/presentation/health.routes.js';
 
 export interface DatabaseHealthPort {
   ping(): Promise<boolean>;
@@ -34,10 +29,10 @@ export interface AppDependencies {
 }
 
 /**
- * Composition Root.
+ * Composition Root HTTP.
  *
- * Construye la aplicación y conecta las implementaciones concretas
- * de infraestructura con los componentes de presentación.
+ * Configura Fastify, seguridad, rutas y ciclo de vida
+ * de la infraestructura compartida.
  */
 export async function createApp(
   dependencies: AppDependencies,
@@ -73,39 +68,45 @@ export async function createApp(
       },
     },
 
-    disableRequestLogging: true,
+    logController: new LogController({
+      disableRequestLogging: true,
+    }),
+
     requestIdHeader: 'x-request-id',
     genReqId: () => randomUUID(),
   });
 
-  registerErrorHandler(app);
-
-  // Inicialización del verificador JWT.
-  // Una clave incorrecta impide el arranque.
-  // Una clave ausente provoca denegación de acceso en rutas protegidas.
-  const tokenVerifier = config.jwt.publicKey.trim().length > 0
-    ? await Rs256JwtTokenVerifier.create(config.jwt)
-    : new UnavailableTokenVerifier();
-
-  // Decoradores compartidos por los controladores HTTP.
-  app.decorateRequest('auth', null);
-
-  app.decorate(
-    'security',
-    createSecurityGuards(tokenVerifier),
-  );
-
-  // Endpoints públicos de supervisión.
-  await app.register(async (scope) => {
-    await registerHealthRoutes(scope, {
-      databaseEnabled: config.database.enabled,
-      databasePing: () => database.ping(),
-    });
-  });
-
+  // Registrar inmediatamente para garantizar el cierre
+  // aunque falle una etapa posterior de composición.
   app.addHook('onClose', async () => {
     await database.close();
   });
 
-  return app;
+  try {
+    registerErrorHandler(app);
+
+    const tokenVerifier =
+      config.jwt.publicKey.trim().length > 0
+        ? await Rs256JwtTokenVerifier.create(config.jwt)
+        : new UnavailableTokenVerifier();
+
+    app.decorateRequest('auth', null);
+
+    app.decorate(
+      'security',
+      createSecurityGuards(tokenVerifier),
+    );
+
+    await app.register(async (scope) => {
+      await registerHealthRoutes(scope, {
+        databaseEnabled: config.database.enabled,
+        databasePing: () => database.ping(),
+      });
+    });
+
+    return app;
+  } catch (error) {
+    await app.close().catch(() => undefined);
+    throw error;
+  }
 }

@@ -147,23 +147,39 @@ describe('RS256 Authentication Guards', () => {
     });
   });
 
-  test('Rechaza tokens modificados o con firma inválida', async () => {
-    const token = await createAccessToken([
-      'identity.users.read',
-    ]);
+  
+test('Rechaza tokens modificados o con firma inválida', async () => {
+  const token = await createAccessToken([
+    'identity.users.read',
+  ]);
 
-    const modifiedToken = `${token.slice(0, -1)}x`;
+  const [header, payload, signature] = token.split('.');
 
-    const response = await app.inject({
-      method: 'GET',
-      url: '/__test/protected',
-      headers: {
-        authorization: `Bearer ${modifiedToken}`,
-      },
-    });
+  assert.ok(header);
+  assert.ok(payload);
+  assert.ok(signature);
 
-    assert.equal(response.statusCode, 401);
+  // Alteramos el primer carácter de la firma.
+  // Esto modifica los bytes representados por Base64URL.
+  const modifiedSignature =
+    `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
+
+  const modifiedToken =
+    `${header}.${payload}.${modifiedSignature}`;
+
+  assert.notEqual(modifiedToken, token);
+
+  const response = await app.inject({
+    method: 'GET',
+    url: '/__test/protected',
+    headers: {
+      authorization: `Bearer ${modifiedToken}`,
+    },
   });
+
+  assert.equal(response.statusCode, 401);
+});
+
 
   test('Rechaza un token expirado', async () => {
     const token = await new SignJWT({

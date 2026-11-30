@@ -30,6 +30,11 @@ export interface AppConfig {
   };
 }
 
+/**
+ * Lee variables de configuración convencionales.
+ * Elimina espacios externos porque no representan parte
+ * del valor esperado para estas variables.
+ */
 function readString(
   name: string,
   fallback: string,
@@ -39,6 +44,23 @@ function readString(
   return value === undefined || value.trim() === ''
     ? fallback
     : value.trim();
+}
+
+/**
+ * Lee secretos preservando exactamente su contenido.
+ *
+ * Se utiliza trim() exclusivamente para comprobar
+ * si el valor está vacío, nunca para modificarlo.
+ */
+function readSecret(
+  name: string,
+  fallback = '',
+): string {
+  const value = process.env[name];
+
+  return value === undefined || value.trim() === ''
+    ? fallback
+    : value;
 }
 
 function readInteger(
@@ -93,6 +115,12 @@ function readBoolean(
   );
 }
 
+/**
+ * Construye y valida la configuración de la aplicación.
+ *
+ * Las validaciones se ejecutan antes de inicializar
+ * infraestructura o aceptar solicitudes HTTP.
+ */
 export function loadConfig(): AppConfig {
   const nodeEnv = readString(
     'NODE_ENV',
@@ -143,9 +171,8 @@ export function loadConfig(): AppConfig {
         'hortigen-api',
       ),
 
-      publicKey: readString(
+      publicKey: readSecret(
         'JWT_PUBLIC_KEY',
-        '',
       ).replace(/\\n/g, '\n'),
     },
 
@@ -177,9 +204,8 @@ export function loadConfig(): AppConfig {
         'sa',
       ),
 
-      password: readString(
+      password: readSecret(
         'DB_PASSWORD',
-        '',
       ),
 
       encrypt: readBoolean(
@@ -222,6 +248,7 @@ export function loadConfig(): AppConfig {
     },
   };
 
+  // Validaciones generales de persistencia.
   if (
     config.database.poolMin >
     config.database.poolMax
@@ -233,20 +260,32 @@ export function loadConfig(): AppConfig {
 
   if (
     config.database.enabled &&
-    config.database.password.length === 0
+    config.database.password.trim().length === 0
   ) {
     throw new Error(
       'DB_PASSWORD es obligatorio cuando DATABASE_ENABLED=true.',
     );
   }
 
-  if (
-    config.nodeEnv === 'production' &&
-    config.database.trustServerCertificate
-  ) {
-    throw new Error(
-      'DB_TRUST_SERVER_CERTIFICATE no puede estar habilitado en producción.',
-    );
+  // Validaciones específicas de producción.
+  if (config.nodeEnv === 'production') {
+    if (!config.database.enabled) {
+      throw new Error(
+        'DATABASE_ENABLED debe ser true en producción.',
+      );
+    }
+
+    if (config.jwt.publicKey.trim().length === 0) {
+      throw new Error(
+        'JWT_PUBLIC_KEY es obligatoria en producción.',
+      );
+    }
+
+    if (config.database.trustServerCertificate) {
+      throw new Error(
+        'DB_TRUST_SERVER_CERTIFICATE no puede estar habilitado en producción.',
+      );
+    }
   }
 
   return config;
