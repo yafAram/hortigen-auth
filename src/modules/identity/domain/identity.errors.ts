@@ -26,3 +26,18 @@ export class RootAdminRoleNotConfiguredError extends Error {
     this.name = 'RootAdminRoleNotConfiguredError';
   }
 }
+
+
+export class UserNotEligibleToCreateUsersError extends Error {
+  public constructor() {
+    super('El usuario responsable no está habilitado para administrar usuarios.');
+    this.name = 'UserNotEligibleToCreateUsersError';
+  }
+}
+
+export class UserNotFoundError extends Error {
+  public constructor() {
+    super('El usuario solicitado no existe.');
+    this.name = 'UserNotFoundError';
+  }
+}

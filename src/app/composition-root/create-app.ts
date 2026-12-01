@@ -1,11 +1,13 @@
 
 import { randomUUID } from 'node:crypto';
+
 import Fastify, {
   LogController,
   type FastifyInstance,
 } from 'fastify';
 
 import type { AppConfig } from '../config/environment.js';
+import type { IdentityHttpDependencies } from './create-identity-http-dependencies.js';
 
 import { SqlServerConnection } from '../../shared/infrastructure/database/sql-server-connection.js';
 
@@ -16,7 +18,9 @@ import {
 
 import { createSecurityGuards } from '../../shared/presentation/http/authentication-guard.js';
 import { registerErrorHandler } from '../../shared/presentation/http/error-handler.js';
+
 import { registerHealthRoutes } from '../../modules/health/presentation/health.routes.js';
+import { registerIdentityRoutes } from '../../modules/identity/presentation/http/identity.routes.js';
 
 export interface DatabaseHealthPort {
   ping(): Promise<boolean>;
@@ -26,14 +30,9 @@ export interface DatabaseHealthPort {
 export interface AppDependencies {
   readonly config: AppConfig;
   readonly database?: DatabaseHealthPort;
+  readonly identity?: IdentityHttpDependencies;
 }
 
-/**
- * Composition Root HTTP.
- *
- * Configura Fastify, seguridad, rutas y ciclo de vida
- * de la infraestructura compartida.
- */
 export async function createApp(
   dependencies: AppDependencies,
 ): Promise<FastifyInstance> {
@@ -44,12 +43,16 @@ export async function createApp(
     new SqlServerConnection(config.database);
 
   const app = Fastify({
+    bodyLimit: 16 * 1024,
+
     logger: {
       level: config.logLevel,
       redact: {
         paths: [
           'req.headers.authorization',
           'req.headers.cookie',
+          'req.body.password',
+          'req.body.temporaryPassword',
           'password',
           'token',
           'refreshToken',
@@ -76,8 +79,6 @@ export async function createApp(
     genReqId: () => randomUUID(),
   });
 
-  // Registrar inmediatamente para garantizar el cierre
-  // aunque falle una etapa posterior de composición.
   app.addHook('onClose', async () => {
     await database.close();
   });
@@ -103,6 +104,22 @@ export async function createApp(
         databasePing: () => database.ping(),
       });
     });
+
+    if (dependencies.identity) {
+      const identityDependencies = dependencies.identity;
+
+      await app.register(
+        async (scope) => {
+          await registerIdentityRoutes(
+            scope,
+            identityDependencies,
+          );
+        },
+        {
+          prefix: '/api/v1/identity',
+        },
+      );
+    }
 
     return app;
   } catch (error) {
