@@ -1,3 +1,4 @@
+
 services:
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
@@ -10,12 +11,40 @@ services:
       - "1433:1433"
     volumes:
       - hortigen_sql_data:/var/opt/mssql
+    networks:
+      - hortigen_internal
     healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$${MSSQL_SA_PASSWORD}\" -Q 'SELECT 1' || exit 1"]
+      test:
+        - CMD-SHELL
+        - /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -Q 'SELECT 1' || exit 1
       interval: 15s
       timeout: 5s
       retries: 10
       start_period: 30s
 
+  openbao:
+    image: openbao/openbao:2.7.3
+    container_name: hortigen-openbao
+    command:
+      - server
+    environment:
+      SKIP_CHOWN: "1"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8200:8200"
+    volumes:
+      - hortigen_openbao_data:/openbao/file
+      - ./docker/openbao/config:/openbao/config:ro
+      - ./docker/openbao/tls:/openbao/tls:ro
+    networks:
+      - hortigen_internal
+    security_opt:
+      - no-new-privileges:true
+
 volumes:
   hortigen_sql_data:
+  hortigen_openbao_data:
+
+networks:
+  hortigen_internal:
+    name: hortigen_internal
