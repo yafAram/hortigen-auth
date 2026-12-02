@@ -17,6 +17,14 @@ const testConfig: AppConfig = {
     publicKey: '',
   },
 
+ openBao: {
+  enabled: false,
+  address: "https://localhost:8200",
+  tokenFile: ".secrets/openbao-token",
+  keyName: "hortigen-mfa",
+  timeoutMs: 5000,
+ },
+
   database: {
     enabled: false,
     server: 'localhost',

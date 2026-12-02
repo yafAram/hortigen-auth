@@ -9,6 +9,7 @@ coverage/
 .vscode/
 .idea/
 .secrets/
+npm-debug.log*
 
 # Claves privadas
 docker/openbao/tls/server-key.pem

@@ -14,6 +14,14 @@ export interface AppConfig {
     readonly publicKey: string;
   };
 
+  readonly openBao: {
+    readonly enabled: boolean;
+    readonly address: string;
+    readonly tokenFile: string;
+    readonly keyName: string;
+    readonly timeoutMs: number;
+  };
+
   readonly database: {
     readonly enabled: boolean;
     readonly server: string;
@@ -115,50 +123,68 @@ function readBoolean(
   );
 }
 
+
+function validateOpenBaoAddress(address: string): void {
+  let parsed: URL;
+
+  try {
+    parsed = new URL(address);
+  } catch {
+    throw new Error('OPENBAO_ADDRESS no contiene una URL válida.');
+  }
+
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    parsed.search.length > 0 ||
+    parsed.hash.length > 0 ||
+    parsed.pathname !== '/'
+  ) {
+    throw new Error(
+      'OPENBAO_ADDRESS debe ser una URL HTTPS sin credenciales, ruta, query ni fragmento.',
+    );
+  }
+}
+
+
 /**
  * Construye y valida la configuración de la aplicación.
  *
- * Las validaciones se ejecutan antes de inicializar
- * infraestructura o aceptar solicitudes HTTP.
+ * Las validaciones se ejecutan antes de inicializar infraestructura
+ * o aceptar solicitudes HTTP.
  */
 export function loadConfig(): AppConfig {
-  const nodeEnv = readString(
-    'NODE_ENV',
-    'development',
-  );
+  const nodeEnv = readString('NODE_ENV', 'development');
 
-  if (
-    !['development', 'test', 'production'].includes(nodeEnv)
-  ) {
+  if (!['development', 'test', 'production'].includes(nodeEnv)) {
     throw new Error(
       'NODE_ENV debe ser development, test o production.',
     );
   }
 
+  const openBaoEnabled = readBoolean('OPENBAO_ENABLED', false);
+
+  const openBaoAddress = readString(
+    'OPENBAO_ADDRESS',
+    'https://localhost:8200',
+  );
+
+  const openBaoKeyName = readString(
+    'OPENBAO_KEY_NAME',
+    'hortigen-mfa',
+  );
+
   const config: AppConfig = {
-    appName: readString(
-      'APP_NAME',
-      'hortigen-auth',
-    ),
+    appName: readString('APP_NAME', 'hortigen-auth'),
 
     nodeEnv: nodeEnv as AppConfig['nodeEnv'],
 
-    host: readString(
-      'HOST',
-      '127.0.0.1',
-    ),
+    host: readString('HOST', '127.0.0.1'),
 
-    port: readInteger(
-      'PORT',
-      3000,
-      1,
-      65535,
-    ),
+    port: readInteger('PORT', 3000, 1, 65535),
 
-    logLevel: readString(
-      'LOG_LEVEL',
-      'info',
-    ),
+    logLevel: readString('LOG_LEVEL', 'info'),
 
     jwt: {
       issuer: readString(
@@ -171,66 +197,49 @@ export function loadConfig(): AppConfig {
         'hortigen-api',
       ),
 
-      publicKey: readSecret(
-        'JWT_PUBLIC_KEY',
-      ).replace(/\\n/g, '\n'),
+      publicKey: readSecret('JWT_PUBLIC_KEY')
+        .replace(/\\n/g, '\n'),
+    },
+
+    openBao: {
+      enabled: openBaoEnabled,
+      address: openBaoAddress.replace(/\/+$/, ''),
+      tokenFile: readString(
+        'OPENBAO_TOKEN_FILE',
+        '.secrets/openbao-token',
+      ),
+      keyName: openBaoKeyName,
+      timeoutMs: readInteger(
+        'OPENBAO_TIMEOUT_MS',
+        5000,
+        1000,
+        120000,
+      ),
     },
 
     database: {
-      enabled: readBoolean(
-        'DATABASE_ENABLED',
-        false,
-      ),
+      enabled: readBoolean('DATABASE_ENABLED', false),
 
-      server: readString(
-        'DB_SERVER',
-        'localhost',
-      ),
+      server: readString('DB_SERVER', 'localhost'),
 
-      port: readInteger(
-        'DB_PORT',
-        1433,
-        1,
-        65535,
-      ),
+      port: readInteger('DB_PORT', 1433, 1, 65535),
 
-      name: readString(
-        'DB_NAME',
-        'HORTIGEN',
-      ),
+      name: readString('DB_NAME', 'HORTIGEN'),
 
-      user: readString(
-        'DB_USER',
-        'hortigen_app',
-      ),
+      user: readString('DB_USER', 'hortigen_app'),
 
-      password: readSecret(
-        'DB_PASSWORD',
-      ),
+      password: readSecret('DB_PASSWORD'),
 
-      encrypt: readBoolean(
-        'DB_ENCRYPT',
-        true,
-      ),
+      encrypt: readBoolean('DB_ENCRYPT', true),
 
       trustServerCertificate: readBoolean(
         'DB_TRUST_SERVER_CERTIFICATE',
         false,
       ),
 
-      poolMax: readInteger(
-        'DB_POOL_MAX',
-        10,
-        1,
-        100,
-      ),
+      poolMax: readInteger('DB_POOL_MAX', 10, 1, 100),
 
-      poolMin: readInteger(
-        'DB_POOL_MIN',
-        0,
-        0,
-        100,
-      ),
+      poolMin: readInteger('DB_POOL_MIN', 0, 0, 100),
 
       connectionTimeoutMs: readInteger(
         'DB_CONNECTION_TIMEOUT_MS',
@@ -248,11 +257,7 @@ export function loadConfig(): AppConfig {
     },
   };
 
-  // Validaciones generales de persistencia.
-  if (
-    config.database.poolMin >
-    config.database.poolMax
-  ) {
+  if (config.database.poolMin > config.database.poolMax) {
     throw new Error(
       'DB_POOL_MIN no puede ser mayor que DB_POOL_MAX.',
     );
@@ -267,7 +272,22 @@ export function loadConfig(): AppConfig {
     );
   }
 
-  // Validaciones específicas de producción.
+  if (config.openBao.enabled) {
+    validateOpenBaoAddress(config.openBao.address);
+
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(config.openBao.keyName)) {
+      throw new Error(
+        'OPENBAO_KEY_NAME contiene caracteres no permitidos.',
+      );
+    }
+
+    if (config.openBao.tokenFile.trim().length === 0) {
+      throw new Error(
+        'OPENBAO_TOKEN_FILE es obligatorio cuando OpenBao está habilitado.',
+      );
+    }
+  }
+
   if (config.nodeEnv === 'production') {
     if (!config.database.enabled) {
       throw new Error(
@@ -284,6 +304,12 @@ export function loadConfig(): AppConfig {
     if (config.database.trustServerCertificate) {
       throw new Error(
         'DB_TRUST_SERVER_CERTIFICATE no puede estar habilitado en producción.',
+      );
+    }
+
+    if (!config.openBao.enabled) {
+      throw new Error(
+        'OPENBAO_ENABLED debe ser true en producción.',
       );
     }
   }

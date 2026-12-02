@@ -25,8 +25,10 @@ async function main(): Promise<void> {
 
     await database.connect();
 
-    // Construir los casos de uso y sus dependencias.
-    const identity = createIdentityHttpDependencies(database);
+    const identity = await createIdentityHttpDependencies(
+      database,
+      config,
+    );
 
     app = await createApp({
       config,
@@ -78,6 +80,7 @@ async function main(): Promise<void> {
       {
         address,
         appName: config.appName,
+        openBaoEnabled: config.openBao.enabled,
       },
       'HORTIGEN Auth iniciado',
     );

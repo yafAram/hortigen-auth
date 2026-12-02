@@ -124,6 +124,13 @@ describe('HORTIGEN | Create User HTTP Security', () => {
         connectionTimeoutMs: 1000,
         requestTimeoutMs: 1000,
       },
+      openBao: {
+  enabled: false,
+  address: "https://localhost:8200",
+  tokenFile: ".secrets/openbao-token",
+  keyName: "hortigen-mfa",
+  timeoutMs: 5000,
+},
 
       jwt: {
         issuer: ISSUER,
@@ -134,6 +141,7 @@ describe('HORTIGEN | Create User HTTP Security', () => {
 
     const identity: IdentityHttpDependencies = {
       createUser: fakeCreateUser,
+      mfaSecretProtector: null,
     };
 
     app = await createApp({
