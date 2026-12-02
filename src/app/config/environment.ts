@@ -14,6 +14,11 @@ export interface AppConfig {
     readonly publicKey: string;
   };
 
+    readonly rateLimit: {
+    readonly redisUrl: string;
+    readonly trustedProxyIps: readonly string[];
+  };
+
   readonly openBao: {
     readonly enabled: boolean;
     readonly address: string;
@@ -163,6 +168,18 @@ export function loadConfig(): AppConfig {
     );
   }
 
+  const rateLimitRedisUrl = readSecret('RATE_LIMIT_REDIS_URL');
+
+  const trustedProxyIps = readString(
+    'TRUSTED_PROXY_IPS',
+    '',
+  )
+    .split(',')
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+
+  
+
   const openBaoEnabled = readBoolean('OPENBAO_ENABLED', false);
 
   const openBaoAddress = readString(
@@ -199,6 +216,11 @@ export function loadConfig(): AppConfig {
 
       publicKey: readSecret('JWT_PUBLIC_KEY')
         .replace(/\\n/g, '\n'),
+    },
+
+        rateLimit: {
+      redisUrl: rateLimitRedisUrl,
+      trustedProxyIps,
     },
 
     openBao: {
@@ -287,6 +309,15 @@ export function loadConfig(): AppConfig {
       );
     }
   }
+
+  if (
+  config.nodeEnv === 'production' &&
+  config.rateLimit.redisUrl.trim().length === 0
+) {
+  throw new Error(
+    'RATE_LIMIT_REDIS_URL es obligatoria en producción para compartir los límites de solicitudes.',
+  );
+}
 
   if (config.nodeEnv === 'production') {
     if (!config.database.enabled) {

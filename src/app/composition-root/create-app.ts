@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 
 import rateLimit from '@fastify/rate-limit';
+import { Redis } from 'ioredis';
 
 import Fastify, {
   LogController,
@@ -35,6 +36,37 @@ export interface AppDependencies {
   readonly identity?: IdentityHttpDependencies;
 }
 
+/**
+ * Crea el cliente Redis cuando existe una URL configurada.
+ *
+ * En desarrollo y pruebas puede utilizarse el almacenamiento
+ * en memoria del plugin cuando Redis no está configurado.
+ *
+ * En producción, la configuración de Redis es obligatoria.
+ */
+function createRateLimitRedisClient(
+  config: AppConfig,
+): Redis | null {
+  const redisUrl = config.rateLimit.redisUrl.trim();
+
+  if (redisUrl.length === 0) {
+    if (config.nodeEnv === 'production') {
+      throw new Error(
+        'RATE_LIMIT_REDIS_URL es obligatoria en producción.',
+      );
+    }
+
+    return null;
+  }
+
+  return new Redis(redisUrl, {
+    lazyConnect: true,
+    connectTimeout: 5_000,
+    maxRetriesPerRequest: 1,
+    enableOfflineQueue: false,
+  });
+}
+
 export async function createApp(
   dependencies: AppDependencies,
 ): Promise<FastifyInstance> {
@@ -43,6 +75,12 @@ export async function createApp(
   const database: DatabaseHealthPort =
     dependencies.database ??
     new SqlServerConnection(config.database);
+
+  let redisClient: Redis | null = null;
+
+  const trustedProxyIps = [
+    ...config.rateLimit.trustedProxyIps,
+  ];
 
   const app = Fastify({
     bodyLimit: 16 * 1024,
@@ -79,10 +117,31 @@ export async function createApp(
 
     requestIdHeader: 'x-request-id',
     genReqId: () => randomUUID(),
+
+    /*
+     * Solo confiamos en proxies explícitamente configurados.
+     *
+     * Si la lista está vacía, trustProxy permanece en false.
+     * No confiamos indiscriminadamente en X-Forwarded-For.
+     */
+    trustProxy:
+      trustedProxyIps.length > 0
+        ? trustedProxyIps
+        : false,
   });
 
   app.addHook('onClose', async () => {
-    await database.close();
+    try {
+      await database.close();
+    } finally {
+      if (redisClient) {
+        if (redisClient.status === 'ready') {
+          await redisClient.quit();
+        } else {
+          redisClient.disconnect();
+        }
+      }
+    }
   });
 
   try {
@@ -100,6 +159,9 @@ export async function createApp(
       createSecurityGuards(tokenVerifier),
     );
 
+    /*
+     * Health endpoints.
+     */
     await app.register(async (scope) => {
       await registerHealthRoutes(scope, {
         databaseEnabled: config.database.enabled,
@@ -107,24 +169,68 @@ export async function createApp(
       });
     });
 
+    /*
+     * Identity endpoints.
+     */
     if (dependencies.identity) {
       const identityDependencies = dependencies.identity;
 
+      /*
+       * Inicialización de Redis.
+       *
+       * Si Redis está configurado pero no responde,
+       * el servidor no debe iniciar con almacenamiento
+       * alternativo en memoria.
+       */
+      redisClient = createRateLimitRedisClient(config);
+
+      if (redisClient) {
+        await redisClient.connect();
+        await redisClient.ping();
+
+        app.log.info(
+          'Rate limiter conectado a Redis correctamente.',
+        );
+      } else {
+        app.log.warn(
+          'Rate limiter utilizando almacenamiento en memoria. ' +
+          'Esta configuración no debe utilizarse en despliegamientos distribuidos.',
+        );
+      }
+
       await app.register(
         async (scope) => {
-          /*
-           * Límite general para las rutas de Identity.
-           * La clave predeterminada utiliza la IP del cliente.
-           */
           await scope.register(rateLimit, {
             global: true,
-            max: 200,
+
+            /*
+             * Límite general de Identity.
+             */
+            max: 300,
             timeWindow: '1 minute',
+
+            /*
+             * No omitir el control si falla el almacenamiento.
+             */
             skipOnError: false,
+
+            /*
+             * Redis proporciona almacenamiento compartido
+             * entre instancias cuando está configurado.
+             */
+            ...(redisClient
+              ? {
+                  redis: redisClient,
+                }
+              : {}),
+
+            nameSpace: 'hortigen:identity:rate-limit:',
+
             errorResponseBuilder: () => ({
               statusCode: 429,
               error: 'Too Many Requests',
-              message: 'Demasiadas solicitudes. Inténtalo más tarde.',
+              message:
+                'Demasiadas solicitudes. Inténtalo más tarde.',
             }),
           });
 
@@ -141,7 +247,11 @@ export async function createApp(
 
     return app;
   } catch (error) {
+    /*
+     * Liberación de recursos si falla el arranque.
+     */
     await app.close().catch(() => undefined);
+
     throw error;
   }
 }

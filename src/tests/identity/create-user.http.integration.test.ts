@@ -132,6 +132,11 @@ describe('HORTIGEN | Create User HTTP Security', () => {
   timeoutMs: 5000,
 },
 
+      rateLimit: {
+        redisUrl: '',
+        trustedProxyIps: [],
+      },
+
       jwt: {
         issuer: ISSUER,
         audience: AUDIENCE,

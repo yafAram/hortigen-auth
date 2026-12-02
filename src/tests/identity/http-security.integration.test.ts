@@ -48,6 +48,11 @@ function createTestConfig(databaseEnabled: boolean): AppConfig {
     publicKey: '',
     },
 
+        rateLimit: {
+      redisUrl: '',
+      trustedProxyIps: [],
+    },
+
     openBao: {
   enabled: false,
   address: "https://localhost:8200",

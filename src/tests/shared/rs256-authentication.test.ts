@@ -82,6 +82,13 @@ describe('RS256 Authentication Guards', () => {
         audience: AUDIENCE,
         publicKey,
       },
+
+
+      
+        rateLimit: {
+      redisUrl: '',
+      trustedProxyIps: [],
+    },
     };
 
     app = await createApp({
