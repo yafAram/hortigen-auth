@@ -1,3 +1,4 @@
+
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -20,25 +21,22 @@ import {
 /**
  * Resultado de evaluar el requisito asociado a un desafío.
  *
- * - satisfied: true  -> el desafío se consume y la transacción se confirma.
- * - satisfied: false -> el desafío NO se consume. Si countsAsFailedAttempt
- *   es true se incrementa FailedAttempts y ese incremento SÍ se confirma
- *   (no se pierde por un rollback).
- *
- * Si el requisito lanza una excepción, toda la transacción se revierte:
- * no se consume el desafío ni se cuenta intento. Úselo para errores de
- * validación que no deben agotar los intentos del usuario.
+ * Si no se satisface, puede registrarse un intento fallido.
+ * El incremento y su auditoría se confirman dentro de la transacción.
  */
 export type ChallengeRequirementResult<T> =
   | { readonly satisfied: true; readonly value: T }
   | { readonly satisfied: false; readonly countsAsFailedAttempt: boolean };
 
 /**
- * Requisito que debe cumplirse para completar el desafío
- * (cambiar contraseña, validar TOTP, confirmar inscripción...).
+ * Requisito que debe cumplirse para completar una operación
+ * asociada a un desafío de autenticación.
  *
- * Se ejecuta dentro de la misma transacción que consume el desafío,
- * con la fila del desafío bloqueada.
+ * Se ejecuta dentro de la transacción y con el desafío bloqueado.
+ *
+ * IMPORTANTE:
+ * No realizar llamadas a OpenBao ni a otros servicios externos
+ * dentro de este callback.
  */
 export type ChallengeRequirement<T> = (
   challenge: AuthChallengeRecord,
@@ -46,13 +44,25 @@ export type ChallengeRequirement<T> = (
 ) => Promise<ChallengeRequirementResult<T>>;
 
 export interface CompleteAuthChallengeInput<T> {
-  /** Token opaco recibido del cliente (43 caracteres Base64URL). */
+  /** Token opaco recibido del cliente. */
   readonly challengeToken: string;
 
-  /** Tipo de desafío que acepta la operación que invoca al motor. */
+  /** Tipo de desafío esperado por la operación. */
   readonly expectedType: AuthChallengeType;
 
   readonly requirement: ChallengeRequirement<T>;
+
+  /**
+   * Controla si el desafío se consume después de satisfacer
+   * el requisito.
+   *
+   * true (predeterminado): consumo único y auditoría de consumo.
+   * false: mantiene el desafío activo para una operación posterior.
+   *
+   * Se utiliza false al iniciar el enrolamiento TOTP, ya que
+   * el mismo desafío debe permitir confirmar el código generado.
+   */
+  readonly consumeOnSuccess?: boolean;
 }
 
 export interface CompleteAuthChallengeOutput<T> {
@@ -70,12 +80,18 @@ export interface CompleteAuthChallengeDependencies {
 }
 
 type Outcome<T> =
-  | { readonly kind: 'completed'; readonly output: CompleteAuthChallengeOutput<T> }
-  | { readonly kind: 'rejected'; readonly reason: AuthChallengeRejectionReason };
+  | {
+      readonly kind: 'completed';
+      readonly output: CompleteAuthChallengeOutput<T>;
+    }
+  | {
+      readonly kind: 'rejected';
+      readonly reason: AuthChallengeRejectionReason;
+    };
 
 /**
- * Señal interna para revertir los cambios del requisito si la
- * escritura atómica de consumo no afecta ninguna fila.
+ * Error interno para forzar el rollback cuando el consumo
+ * condicional del desafío no afecta ninguna fila.
  */
 class ChallengeConsumptionConflictError extends Error {
   public constructor() {
@@ -85,22 +101,18 @@ class ChallengeConsumptionConflictError extends Error {
 }
 
 /**
- * Motor de desafíos de autenticación (Etapa 1).
+ * Motor centralizado de desafíos de autenticación.
  *
- * Garantiza, para cualquier operación que dependa de un desafío:
- *  1. Consumo único: el token solo funciona una vez, incluso con
- *     solicitudes concurrentes (bloqueo UPDLOCK + UPDATE condicional).
- *  2. Expiración evaluada con el reloj de SQL Server.
- *  3. Intentos acotados (FailedAttempts / MaxAttempts).
- *  4. Tipo esperado: un token LOGIN_MFA no sirve para cambiar contraseña.
- *  5. Atomicidad: el requisito y el consumo se confirman juntos o
- *     no se confirma ninguno. Solo el contador de intentos fallidos
- *     se confirma de forma independiente del requisito.
- *  6. Respuesta uniforme: todo rechazo es InvalidAuthChallengeError;
- *     el motivo real únicamente queda en auditoría.
+ * Responsabilidades:
+ * - Validar el formato y hash del token.
+ * - Bloquear y validar el desafío dentro de una transacción.
+ * - Verificar tipo, expiración y límite de intentos.
+ * - Ejecutar el requisito de la operación.
+ * - Registrar intentos fallidos.
+ * - Consumir el desafío cuando corresponda.
+ * - Registrar auditoría transaccional.
  *
- * No emite JWT ni sesiones. Las etapas siguientes (TOTP, JWT, sesiones)
- * reutilizan este motor aportando su propio requisito.
+ * No genera JWT ni crea sesiones.
  */
 export class CompleteAuthChallengeUseCase {
   public constructor(
@@ -163,12 +175,14 @@ export class CompleteAuthChallengeUseCase {
     );
 
     /*
-     * Token desconocido: no hay usuario al que atribuir el evento,
-     * por lo que no se audita (evita llenar la auditoría con ruido
-     * generado por cualquier cliente anónimo).
+     * Un token desconocido no tiene un usuario atribuible.
+     * No generamos auditoría para solicitudes anónimas inválidas.
      */
     if (!challenge) {
-      return { kind: 'rejected', reason: 'NOT_FOUND' };
+      return {
+        kind: 'rejected',
+        reason: 'NOT_FOUND',
+      };
     }
 
     const stateRejection = this.evaluateState(
@@ -184,7 +198,10 @@ export class CompleteAuthChallengeUseCase {
         context,
       );
 
-      return { kind: 'rejected', reason: stateRejection };
+      return {
+        kind: 'rejected',
+        reason: stateRejection,
+      };
     }
 
     const result = await input.requirement(challenge, context);
@@ -205,35 +222,49 @@ export class CompleteAuthChallengeUseCase {
         result.countsAsFailedAttempt,
       );
 
-      return { kind: 'rejected', reason: 'REQUIREMENT_NOT_MET' };
+      return {
+        kind: 'rejected',
+        reason: 'REQUIREMENT_NOT_MET',
+      };
     }
 
-    const consumed = await authChallenges.consume(
-      challenge.challengeId,
-      context,
-    );
+    /*
+     * El consumo es opcional.
+     *
+     * Para el inicio de enrolamiento TOTP se mantiene activo
+     * el desafío hasta verificar el primer código.
+     */
+    const consumeOnSuccess = input.consumeOnSuccess ?? true;
 
-    if (!consumed) {
-      /*
-       * Revierte también los cambios realizados por el requisito.
-       */
-      throw new ChallengeConsumptionConflictError();
-    }
+    if (consumeOnSuccess) {
+      const consumed = await authChallenges.consume(
+        challenge.challengeId,
+        context,
+      );
 
-    await this.dependencies.audit.record(
-      {
-        actorUserId: challenge.userId,
-        eventType: 'IDENTITY.AUTH_CHALLENGE_CONSUMED',
-        resourceType: 'AUTH_CHALLENGE',
-        resourceId: challenge.challengeId,
-        result: 'SUCCESS',
-        correlationId,
-        metadata: {
-          challengeType: challenge.challengeType,
+      if (!consumed) {
+        /*
+         * Revierte también las modificaciones realizadas
+         * por el requisito.
+         */
+        throw new ChallengeConsumptionConflictError();
+      }
+
+      await this.dependencies.audit.record(
+        {
+          actorUserId: challenge.userId,
+          eventType: 'IDENTITY.AUTH_CHALLENGE_CONSUMED',
+          resourceType: 'AUTH_CHALLENGE',
+          resourceId: challenge.challengeId,
+          result: 'SUCCESS',
+          correlationId,
+          metadata: {
+            challengeType: challenge.challengeType,
+          },
         },
-      },
-      context,
-    );
+        context,
+      );
+    }
 
     return {
       kind: 'completed',
