@@ -124,6 +124,18 @@ describe('HORTIGEN | Create User HTTP Security', () => {
         connectionTimeoutMs: 1000,
         requestTimeoutMs: 1000,
       },
+      openBao: {
+  enabled: false,
+  address: "https://localhost:8200",
+  tokenFile: ".secrets/openbao-token",
+  keyName: "hortigen-mfa",
+  timeoutMs: 5000,
+},
+
+      rateLimit: {
+        redisUrl: '',
+        trustedProxyIps: [],
+      },
 
       jwt: {
         issuer: ISSUER,
@@ -132,9 +144,21 @@ describe('HORTIGEN | Create User HTTP Security', () => {
       },
     };
 
-    const identity: IdentityHttpDependencies = {
-      createUser: fakeCreateUser,
-    };
+const identity: IdentityHttpDependencies = {
+  createUser: fakeCreateUser,
+
+  login: {
+    execute: async () => {
+      throw new Error(
+        'No se esperaba una llamada al caso de uso Login.',
+      );
+    },
+  } as unknown as IdentityHttpDependencies['login'],
+
+  mfaSecretProtector: null,
+  startTotpEnrollment: null,
+  verifyTotpEnrollment: null,
+};
 
     app = await createApp({
       config,

@@ -48,6 +48,19 @@ function createTestConfig(databaseEnabled: boolean): AppConfig {
     publicKey: '',
     },
 
+        rateLimit: {
+      redisUrl: '',
+      trustedProxyIps: [],
+    },
+
+    openBao: {
+  enabled: false,
+  address: "https://localhost:8200",
+  tokenFile: ".secrets/openbao-token",
+  keyName: "hortigen-mfa",
+  timeoutMs: 5000,
+},
+
   };
 }
 

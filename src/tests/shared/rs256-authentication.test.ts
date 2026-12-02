@@ -69,11 +69,26 @@ describe('RS256 Authentication Guards', () => {
         requestTimeoutMs: 1000,
       },
 
+      openBao: {
+  enabled: false,
+  address: "https://localhost:8200",
+  tokenFile: ".secrets/openbao-token",
+  keyName: "hortigen-mfa",
+  timeoutMs: 5000,
+},
+
       jwt: {
         issuer: ISSUER,
         audience: AUDIENCE,
         publicKey,
       },
+
+
+      
+        rateLimit: {
+      redisUrl: '',
+      trustedProxyIps: [],
+    },
     };
 
     app = await createApp({

@@ -8,3 +8,15 @@ coverage/
 .DS_Store
 .vscode/
 .idea/
+.secrets/
+npm-debug.log*
+
+# Claves privadas
+docker/openbao/tls/server-key.pem
+docker/openbao/tls/*.key
+
+# Clave privada de la CA, si posteriormente se incorpora
+docker/openbao/tls/ca-key.pem
+
+# Archivos de certificados auxiliares
+*.srl

@@ -18,10 +18,12 @@
     "test:security": "npm run build && node --test dist/tests/identity/create-user.use-case.test.js dist/tests/identity/create-user.http.integration.test.js dist/tests/identity/http-security.integration.test.js dist/tests/shared/rs256-authentication.test.js"
   },
   "dependencies": {
+    "@fastify/rate-limit": "^11.3.0",
     "@inquirer/prompts": "^7.3.2",
     "argon2": "^0.41.1",
     "dotenv": "^16.4.7",
     "fastify": "^5.0.0",
+    "ioredis": "^6.1.1",
     "jose": "^6.2.18",
     "mssql": "^11.0.1"
   },

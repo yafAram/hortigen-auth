@@ -1,6 +1,8 @@
 
 import sql from 'mssql';
 
+import type { UserStatusRepositoryPort } from '../../application/ports/user-status.repository.port.js';
+
 import type { UserRepositoryPort } from '../../application/ports/user.repository.port.js';
 import type { TransactionContext } from '../../../../shared/application/ports/transaction-context.port.js';
 
@@ -20,7 +22,7 @@ interface UserRow {
   ManagerUserId: string | null;
 }
 
-export class SqlServerUserRepository implements UserRepositoryPort {
+export class SqlServerUserRepository implements UserRepositoryPort, UserStatusRepositoryPort {
   public constructor(
     private readonly database: SqlServerConnection,
   ) {}
@@ -47,6 +49,42 @@ export class SqlServerUserRepository implements UserRepositoryPort {
     const row = result.recordset[0];
     return row ? this.mapToDomain(row) : null;
   }
+
+
+/**
+ * Cambia el estado del usuario mediante una actualización
+ * condicional y dentro de la transacción proporcionada.
+ *
+ * Evita sobrescribir un estado que haya cambiado
+ * por una operación concurrente.
+ */
+public async transitionStatus(
+  userId: string,
+  expectedStatus: UserStatus,
+  nextStatus: UserStatus,
+  context: TransactionContext,
+): Promise<boolean> {
+  const request = this.createRequest(context);
+
+  request
+    .input('userId', sql.UniqueIdentifier, userId)
+    .input('expectedStatus', sql.VarChar(40), expectedStatus)
+    .input('nextStatus', sql.VarChar(40), nextStatus);
+
+  const result = await request.query<{ UserId: string }>(`
+    UPDATE [identity].[Users]
+    SET
+      [Status] = @nextStatus,
+      [UpdatedAtUtc] = SYSUTCDATETIME()
+    OUTPUT inserted.[UserId]
+    WHERE [UserId] = @userId
+      AND [Status] = @expectedStatus
+      AND [DeactivatedAtUtc] IS NULL;
+  `);
+
+  return result.recordset.length === 1;
+}
+
 
   public async findByNormalizedEmail(
     normalizedEmail: string,
