@@ -1,4 +1,6 @@
 
+import { randomBytes } from 'node:crypto';
+
 import type { SqlServerConnection } from '../../shared/infrastructure/database/sql-server-connection.js';
 
 import type { AppConfig } from '../config/environment.js';
@@ -23,19 +25,36 @@ import { Argon2PasswordHasher } from '../../modules/identity/infrastructure/cryp
 
 import { CreateUserUseCase } from '../../modules/identity/application/use-cases/create-user.use-case.js';
 
+import { LoginUseCase } from '../../modules/identity/application/use-cases/login.use-case.js';
+
+import { OpaqueTokenService } from '../../shared/infrastructure/cryptography/opaque-token.service.js';
+
+import { Sha256TokenHasher } from '../../shared/infrastructure/cryptography/sha256-token-hasher.js';
+
+/**
+ * Dependencias HTTP disponibles para Identity.
+ *
+ * Las rutas HTTP reciben casos de uso, nunca repositorios
+ * SQL ni implementaciones concretas de infraestructura.
+ */
 export interface IdentityHttpDependencies {
   readonly createUser: CreateUserUseCase;
+
+  readonly login: LoginUseCase;
+
   readonly verifyTotpEnrollment: VerifyTotpEnrollmentUseCase | null;
+
   readonly mfaSecretProtector: MfaSecretProtectorPort | null;
+
   readonly startTotpEnrollment: StartTotpEnrollmentUseCase | null;
 }
 
 /**
  * Construye los casos de uso y adaptadores del módulo Identity.
  *
- * Este archivo es el punto de composición:
- * la aplicación conoce los puertos, mientras que aquí
- * se seleccionan sus implementaciones concretas.
+ * Este archivo es el composition root de Identity:
+ * aquí se conectan los puertos de aplicación con sus
+ * implementaciones concretas.
  */
 export async function createIdentityHttpDependencies(
   database: SqlServerConnection,
@@ -43,6 +62,31 @@ export async function createIdentityHttpDependencies(
 ): Promise<IdentityHttpDependencies> {
   const persistence = createIdentityPersistence(database);
 
+  /*
+   * Se comparte la misma implementación de Argon2id
+   * entre creación de usuarios y autenticación.
+   */
+  const passwordHasher = new Argon2PasswordHasher();
+
+  /*
+   * Hash ficticio para reducir diferencias temporales
+   * cuando el usuario no existe o no tiene credenciales.
+   *
+   * Se genera aleatoriamente una sola vez al iniciar
+   * el proceso. No se almacena la contraseña original.
+   *
+   * No necesita una variable de entorno ni un secreto
+   * persistente.
+   */
+  const dummyPassword = randomBytes(32).toString('base64url');
+
+  const dummyPasswordHash = await passwordHasher.hash(
+    dummyPassword,
+  );
+
+  /*
+   * OpenBao protege los secretos MFA.
+   */
   const mfaSecretProtector =
     config.openBao.enabled
       ? await OpenBaoTransitSecretProtector.create({
@@ -53,38 +97,90 @@ export async function createIdentityHttpDependencies(
         })
       : null;
 
+  /*
+   * Caso de uso: creación de usuarios.
+   */
+  const createUser = new CreateUserUseCase({
+    users: persistence.users,
+    credentials: persistence.credentials,
+    hierarchy: persistence.hierarchy,
+    audit: persistence.audit,
+    unitOfWork: persistence.unitOfWork,
+    passwordHasher,
+  });
+
+  /*
+   * Caso de uso: autenticación inicial.
+   *
+   * La autenticación inicial no emite JWT.
+   * Emite un desafío temporal que debe completarse
+   * mediante el siguiente paso de autenticación.
+   */
+  const login = new LoginUseCase({
+    users: persistence.users,
+
+    credentials: persistence.credentials,
+
+    passwordHasher,
+
+    loginAttempts: persistence.loginAttempts,
+
+    authChallenges: persistence.authChallenges,
+
+    tokenGenerator: new OpaqueTokenService(),
+
+    tokenHasher: new Sha256TokenHasher(),
+
+    unitOfWork: persistence.unitOfWork,
+
+    audit: persistence.audit,
+
+    dummyPasswordHash,
+
+    maxFailedAttempts: 5,
+
+    lockoutMinutes: 15,
+  });
+
+  /*
+   * Caso de uso: confirmación de inscripción TOTP.
+   */
+  const verifyTotpEnrollment =
+    mfaSecretProtector
+      ? new VerifyTotpEnrollmentUseCase({
+          mfaMethods: persistence.mfaMethods,
+          secretProtector: mfaSecretProtector,
+          totpService: new NodeTotpService(),
+          userStatus: persistence.userStatus,
+          unitOfWork: persistence.unitOfWork,
+          audit: persistence.audit,
+        })
+      : null;
+
+  /*
+   * Caso de uso: inicio de inscripción TOTP.
+   */
+  const startTotpEnrollment =
+    mfaSecretProtector
+      ? new StartTotpEnrollmentUseCase({
+          users: persistence.users,
+          mfaMethods: persistence.mfaMethods,
+          secretProtector: mfaSecretProtector,
+          totpService: new NodeTotpService(),
+          unitOfWork: persistence.unitOfWork,
+          audit: persistence.audit,
+        })
+      : null;
+
   return {
-    createUser: new CreateUserUseCase({
-      users: persistence.users,
-      credentials: persistence.credentials,
-      hierarchy: persistence.hierarchy,
-      audit: persistence.audit,
-      unitOfWork: persistence.unitOfWork,
-      passwordHasher: new Argon2PasswordHasher(),
-    }),
+    createUser,
 
-    verifyTotpEnrollment: mfaSecretProtector
-  ? new VerifyTotpEnrollmentUseCase({
-      mfaMethods: persistence.mfaMethods,
-      secretProtector: mfaSecretProtector,
-      totpService: new NodeTotpService(),
-      userStatus: persistence.userStatus,
-      unitOfWork: persistence.unitOfWork,
-      audit: persistence.audit,
-    })
-  : null,
+    login,
 
-    startTotpEnrollment: mfaSecretProtector
-  ? new StartTotpEnrollmentUseCase({
-      users: persistence.users,
-      mfaMethods: persistence.mfaMethods,
-      secretProtector: mfaSecretProtector,
-      totpService: new NodeTotpService(),
-      unitOfWork: persistence.unitOfWork,
-      audit: persistence.audit,
-    })
-  : null,
+    verifyTotpEnrollment,
 
     mfaSecretProtector,
+
+    startTotpEnrollment,
   };
 }

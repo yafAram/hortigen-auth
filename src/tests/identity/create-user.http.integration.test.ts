@@ -144,8 +144,17 @@ describe('HORTIGEN | Create User HTTP Security', () => {
       },
     };
 
-   const identity: IdentityHttpDependencies = {
+const identity: IdentityHttpDependencies = {
   createUser: fakeCreateUser,
+
+  login: {
+    execute: async () => {
+      throw new Error(
+        'No se esperaba una llamada al caso de uso Login.',
+      );
+    },
+  } as unknown as IdentityHttpDependencies['login'],
+
   mfaSecretProtector: null,
   startTotpEnrollment: null,
   verifyTotpEnrollment: null,
