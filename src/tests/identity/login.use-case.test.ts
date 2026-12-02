@@ -278,6 +278,7 @@ describe('HORTIGEN AUTH | LoginUseCase', () => {
     );
   });
 
+
   test('03. Rechaza contraseña incorrecta y registra intento fallido', async () => {
     const fixture = createFixture();
 
@@ -288,15 +289,25 @@ describe('HORTIGEN AUTH | LoginUseCase', () => {
       InvalidLoginError,
     );
 
+    const failedAudit = fixture.calls.audits[0];
+
     assert.deepEqual(
       fixture.calls.failedAttempts,
       [fixture.userId],
     );
 
+    assert.equal(failedAudit?.eventType, 'IDENTITY.LOGIN_FAILED');
+    assert.equal(failedAudit?.result, 'FAILURE');
+    assert.equal(failedAudit?.actorUserId, fixture.userId);
+    assert.equal(failedAudit?.resourceType, 'USER');
+    assert.equal(failedAudit?.resourceId, fixture.userId);
+    assert.equal(failedAudit?.metadata, undefined);
+
     assert.equal(fixture.calls.challenges.length, 0);
     assert.equal(fixture.calls.commits, 1);
-    assert.equal(fixture.calls.audits[0]?.result, 'FAILURE');
+    assert.equal(fixture.calls.rollbacks, 0);
   });
+
 
   test('04. Usuario inexistente: verifica hash ficticio y rechaza', async () => {
     const fixture = createFixture();

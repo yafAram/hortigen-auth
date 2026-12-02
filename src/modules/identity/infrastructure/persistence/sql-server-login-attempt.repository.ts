@@ -170,7 +170,7 @@ public async recordFailure(
 }
 
 
-  public async recordSuccess(
+   public async recordSuccess(
     userId: string,
     context: TransactionContext,
   ): Promise<boolean> {
@@ -180,6 +180,13 @@ public async recordFailure(
 
     request.input('userId', sql.UniqueIdentifier, userId);
 
+    /*
+     * La actualización es también la última validación
+     * de seguridad antes de emitir el desafío.
+     *
+     * SQL Server evalúa todas las condiciones en la misma
+     * operación, evitando depender de una lectura anterior.
+     */
     const result = await request.query<UpdatedUserRow>(`
       SET NOCOUNT ON;
 
@@ -194,12 +201,21 @@ public async recordFailure(
 
       WHERE [UserId] = @userId
         AND [DeactivatedAtUtc] IS NULL
+        AND [Status] IN (
+          'MFA_ENROLLMENT_REQUIRED',
+          'MFA_VERIFIED',
+          'ACTIVE'
+        )
         AND (
           [LockoutEndAtUtc] IS NULL
           OR [LockoutEndAtUtc] <= SYSUTCDATETIME()
         );
     `);
 
+    /*
+     * Cero filas actualizadas significa que la cuenta
+     * dejó de ser elegible o fue bloqueada concurrentemente.
+     */
     return result.recordset.length === 1;
   }
 

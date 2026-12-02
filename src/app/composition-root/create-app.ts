@@ -1,6 +1,8 @@
 
 import { randomUUID } from 'node:crypto';
 
+import rateLimit from '@fastify/rate-limit';
+
 import Fastify, {
   LogController,
   type FastifyInstance,
@@ -110,6 +112,22 @@ export async function createApp(
 
       await app.register(
         async (scope) => {
+          /*
+           * Límite general para las rutas de Identity.
+           * La clave predeterminada utiliza la IP del cliente.
+           */
+          await scope.register(rateLimit, {
+            global: true,
+            max: 200,
+            timeWindow: '1 minute',
+            skipOnError: false,
+            errorResponseBuilder: () => ({
+              statusCode: 429,
+              error: 'Too Many Requests',
+              message: 'Demasiadas solicitudes. Inténtalo más tarde.',
+            }),
+          });
+
           await registerIdentityRoutes(
             scope,
             identityDependencies,
