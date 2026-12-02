@@ -5,6 +5,7 @@ import type {
   MfaMethodRepositoryPort,
   CreatePendingMfaMethodInput,
   PendingMfaMethod,
+  ConfirmPendingMfaMethodInput,
 } from '../../application/ports/mfa-method.repository.port.js';
 
 import { MfaMethodAlreadyExistsError } from '../../domain/mfa.errors.js';
@@ -23,13 +24,6 @@ interface MfaMethodRow {
   CreatedAtUtc: Date;
 }
 
-/**
- * Adaptador SQL Server para persistencia de métodos MFA.
- *
- * Las reglas de negocio permanecen en los casos de uso.
- * Este adaptador garantiza las condiciones de persistencia
- * y concurrencia necesarias para proteger las inscripciones.
- */
 export class SqlServerMfaMethodRepository
   implements MfaMethodRepositoryPort {
 
@@ -43,7 +37,6 @@ export class SqlServerMfaMethodRepository
     input: CreatePendingMfaMethodInput,
     context: TransactionContext,
   ): Promise<void> {
-
     const transaction = this.getTransaction(context);
 
     const ciphertextBuffer = Buffer.from(
@@ -55,9 +48,7 @@ export class SqlServerMfaMethodRepository
       ciphertextBuffer.length === 0 ||
       ciphertextBuffer.length > 8192
     ) {
-      throw new Error(
-        'El ciphertext MFA tiene un tamaño inválido.',
-      );
+      throw new Error('El ciphertext MFA tiene un tamaño inválido.');
     }
 
     const versionMatch = /^vault:(v\d+):/.exec(
@@ -77,11 +68,7 @@ export class SqlServerMfaMethodRepository
 
     request
       .input('userId', sql.UniqueIdentifier, input.userId)
-      .input(
-        'mfaMethodId',
-        sql.UniqueIdentifier,
-        input.mfaMethodId,
-      )
+      .input('mfaMethodId', sql.UniqueIdentifier, input.mfaMethodId)
       .input(
         'secretCiphertext',
         sql.VarBinary(sql.MAX),
@@ -98,72 +85,61 @@ export class SqlServerMfaMethodRepository
         SqlServerMfaMethodRepository.ENROLLMENT_TTL_MINUTES,
       );
 
-    /*
-     * HOLDLOCK mantiene bloqueado el rango de claves durante
-     * la transacción. UPDLOCK evita que dos solicitudes
-     * concurrentes inicien la misma inscripción.
-     *
-     * Se utiliza el índice filtrado existente para métodos
-     * no revocados del usuario.
-     */
-    const result = await request.query<{
-      ExistingMethod: number;
-    }>(`
-      SET NOCOUNT ON;
+    try {
+      await request.query(`
+        SET NOCOUNT ON;
 
-      -- Revoca inscripciones pendientes que superaron su vigencia.
-      UPDATE [identity].[MfaMethods]
-      SET [RevokedAtUtc] = SYSUTCDATETIME()
-      WHERE [UserId] = @userId
-        AND [MethodType] = 'TOTP'
-        AND [VerifiedAtUtc] IS NULL
-        AND [RevokedAtUtc] IS NULL
-        AND [CreatedAtUtc] <
-          DATEADD(MINUTE, -@ttlMinutes, SYSUTCDATETIME());
+        UPDATE [identity].[MfaMethods]
+        SET [RevokedAtUtc] = SYSUTCDATETIME()
+        WHERE [UserId] = @userId
+          AND [MethodType] = 'TOTP'
+          AND [VerifiedAtUtc] IS NULL
+          AND [RevokedAtUtc] IS NULL
+          AND [CreatedAtUtc] <
+            DATEADD(MINUTE, -@ttlMinutes, SYSUTCDATETIME());
 
-      -- Comprueba si ya existe un método TOTP no revocado.
-      SELECT TOP (1)
-        CAST(1 AS int) AS [ExistingMethod]
-      FROM [identity].[MfaMethods]
-        WITH (
-          UPDLOCK,
-          HOLDLOCK,
-          INDEX([IX_MfaMethods_User_Active])
+        IF EXISTS (
+          SELECT 1
+          FROM [identity].[MfaMethods]
+            WITH (
+              UPDLOCK,
+              HOLDLOCK,
+              INDEX([IX_MfaMethods_User_Active])
+            )
+          WHERE [UserId] = @userId
+            AND [MethodType] = 'TOTP'
+            AND [RevokedAtUtc] IS NULL
         )
-      WHERE [UserId] = @userId
-        AND [MethodType] = 'TOTP'
-        AND [RevokedAtUtc] IS NULL;
+        BEGIN
+          THROW 51001, 'MFA_METHOD_ALREADY_EXISTS', 1;
+        END;
 
-      IF @@ROWCOUNT > 0
-      BEGIN
-        THROW 51001, 'MFA_METHOD_ALREADY_EXISTS', 1;
-      END;
-
-      INSERT INTO [identity].[MfaMethods]
-      (
-        [MfaMethodId],
-        [UserId],
-        [MethodType],
-        [FriendlyName],
-        [SecretCiphertext],
-        [EncryptionKeyVersion],
-        [LastAcceptedTotpStep],
-        [IsPrimary],
-        [VerifiedAtUtc]
-      )
-      VALUES
-      (
-        @mfaMethodId,
-        @userId,
-        'TOTP',
-        N'Authenticator application',
-        @secretCiphertext,
-        @encryptionKeyVersion,
-        NULL,
-        0,
-        NULL
-      );
-    `).catch((error: unknown) => {
+        INSERT INTO [identity].[MfaMethods]
+        (
+          [MfaMethodId],
+          [UserId],
+          [MethodType],
+          [FriendlyName],
+          [SecretCiphertext],
+          [EncryptionKeyVersion],
+          [LastAcceptedTotpStep],
+          [IsPrimary],
+          [VerifiedAtUtc]
+        )
+        VALUES
+        (
+          @mfaMethodId,
+          @userId,
+          'TOTP',
+          N'Authenticator application',
+          @secretCiphertext,
+          @encryptionKeyVersion,
+          NULL,
+          0,
+          NULL
+        );
+      `);
+    } catch (error: unknown) {
       if (
         typeof error === 'object' &&
         error !== null &&
@@ -174,19 +150,14 @@ export class SqlServerMfaMethodRepository
       }
 
       throw error;
-    });
-
-    void result;
+    }
   }
 
   public async findPendingByUserId(
     userId: string,
-    context: TransactionContext,
+    context?: TransactionContext,
   ): Promise<PendingMfaMethod | null> {
-
-    const request = new sql.Request(
-      this.getTransaction(context),
-    );
+    const request = this.createRequest(context);
 
     request
       .input('userId', sql.UniqueIdentifier, userId)
@@ -228,10 +199,114 @@ export class SqlServerMfaMethodRepository
     };
   }
 
+  public async confirmPending(
+    input: ConfirmPendingMfaMethodInput,
+    context: TransactionContext,
+  ): Promise<boolean> {
+    const request = new sql.Request(
+      this.getTransaction(context),
+    );
+
+    request
+      .input('userId', sql.UniqueIdentifier, input.userId)
+      .input(
+        'mfaMethodId',
+        sql.UniqueIdentifier,
+        input.mfaMethodId,
+      )
+      .input('timeStep', sql.BigInt, input.timeStep)
+      .input(
+        'ttlMinutes',
+        sql.Int,
+        SqlServerMfaMethodRepository.ENROLLMENT_TTL_MINUTES,
+      );
+
+    const result = await request.query<{ Confirmed: boolean }>(`
+      SET NOCOUNT ON;
+
+      /*
+       * Serializa las operaciones MFA del usuario.
+       * El bloqueo se conserva hasta terminar la transacción.
+       */
+      DECLARE @LockedUserId uniqueidentifier;
+
+      SELECT @LockedUserId = [UserId]
+      FROM [identity].[Users] WITH (UPDLOCK, HOLDLOCK)
+      WHERE [UserId] = @userId;
+
+      IF @LockedUserId IS NULL
+      BEGIN
+        SELECT CAST(0 AS bit) AS [Confirmed];
+        RETURN;
+      END;
+
+      DECLARE @UpdatedMethods TABLE
+      (
+        [MfaMethodId] uniqueidentifier
+      );
+
+      UPDATE [identity].[MfaMethods]
+      SET
+        [VerifiedAtUtc] = SYSUTCDATETIME(),
+        [LastAcceptedTotpStep] = @timeStep,
+        [LastUsedAtUtc] = SYSUTCDATETIME()
+      OUTPUT inserted.[MfaMethodId]
+        INTO @UpdatedMethods([MfaMethodId])
+      WHERE [MfaMethodId] = @mfaMethodId
+        AND [UserId] = @userId
+        AND [MethodType] = 'TOTP'
+        AND [VerifiedAtUtc] IS NULL
+        AND [RevokedAtUtc] IS NULL
+        AND [CreatedAtUtc] >=
+          DATEADD(MINUTE, -@ttlMinutes, SYSUTCDATETIME())
+        AND (
+          [LastAcceptedTotpStep] IS NULL
+          OR [LastAcceptedTotpStep] < @timeStep
+        );
+
+      IF NOT EXISTS (SELECT 1 FROM @UpdatedMethods)
+      BEGIN
+        SELECT CAST(0 AS bit) AS [Confirmed];
+        RETURN;
+      END;
+
+      /*
+       * El método se convierte en principal solamente
+       * si el usuario todavía no tiene otro método principal.
+       */
+      IF NOT EXISTS (
+        SELECT 1
+        FROM [identity].[MfaMethods]
+        WHERE [UserId] = @userId
+          AND [IsPrimary] = 1
+          AND [RevokedAtUtc] IS NULL
+      )
+      BEGIN
+        UPDATE [identity].[MfaMethods]
+        SET [IsPrimary] = 1
+        WHERE [MfaMethodId] = @mfaMethodId
+          AND [UserId] = @userId;
+      END;
+
+      SELECT CAST(1 AS bit) AS [Confirmed];
+    `);
+
+    return result.recordset[0]?.Confirmed === true;
+  }
+
+  private createRequest(
+    context?: TransactionContext,
+  ): sql.Request {
+    if (context === undefined) {
+      return this.database.getPool().request();
+    }
+
+    return new sql.Request(this.getTransaction(context));
+  }
+
   private getTransaction(
     context: TransactionContext,
   ): sql.Transaction {
-
     if (!(context instanceof SqlServerTransactionContext)) {
       throw new Error(
         'El contexto de transacción proporcionado no pertenece a SQL Server.',

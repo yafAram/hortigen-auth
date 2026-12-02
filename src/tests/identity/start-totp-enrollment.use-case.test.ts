@@ -48,6 +48,7 @@ function createDependencies(
     mfaMethods: {
       createPending: async () => undefined,
       findPendingByUserId: async () => null,
+      confirmPending: async () => false,
     },
 
     secretProtector: {
@@ -91,6 +92,7 @@ test('inicia una inscripción TOTP correctamente', async () => {
         assert.equal(input.encryptionKeyVersion, 'v1');
       },
       findPendingByUserId: async () => null,
+      confirmPending: async () => false,
     },
 
     audit: {
@@ -202,6 +204,7 @@ test('propaga el conflicto cuando ya existe un método MFA', async () => {
         throw new MfaMethodAlreadyExistsError();
       },
       findPendingByUserId: async () => null,
+      confirmPending: async () => false,
     },
   });
 

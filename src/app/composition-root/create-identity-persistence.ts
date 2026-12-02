@@ -4,6 +4,8 @@ import type { UserCredentialRepositoryPort } from '../../modules/identity/applic
 import type { RootAdminBootstrapPort } from '../../modules/identity/application/ports/root-admin-bootstrap.port.js';
 import type { UserHierarchyRepositoryPort } from '../../modules/identity/application/ports/user-hierarchy.repository.port.js';
 
+import type { UserStatusRepositoryPort } from '../../modules/identity/application/ports/user-status.repository.port.js';
+
 import type { UnitOfWorkPort } from '../../shared/application/ports/unit-of-work.port.js';
 import type { SecurityAuditPort } from '../../shared/application/ports/security-audit.port.js';
 
@@ -31,6 +33,7 @@ export interface IdentityPersistenceDependencies {
   readonly hierarchy: UserHierarchyRepositoryPort;
   readonly audit: SecurityAuditPort;
   readonly unitOfWork: UnitOfWorkPort;
+  readonly userStatus: UserStatusRepositoryPort;
   readonly mfaMethods: MfaMethodRepositoryPort;
 }
 
@@ -40,11 +43,15 @@ export interface IdentityPersistenceDependencies {
  * Todos los adaptadores que necesitan acceso a SQL utilizan
  * la misma conexión y el mismo contexto transaccional.
  */
+
 export function createIdentityPersistence(
   database: SqlServerConnection,
 ): IdentityPersistenceDependencies {
+  const users = new SqlServerUserRepository(database);
+
   return {
-    users: new SqlServerUserRepository(database),
+    users,
+    userStatus: users,
     credentials: new SqlServerUserCredentialRepository(database),
     rootAdminBootstrap: new SqlServerRootAdminBootstrapRepository(database),
     hierarchy: new SqlServerUserHierarchyRepository(),
@@ -53,3 +60,4 @@ export function createIdentityPersistence(
     mfaMethods: new SqlServerMfaMethodRepository(database),
   };
 }
+

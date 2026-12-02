@@ -143,6 +143,7 @@ describe('HORTIGEN | Create User HTTP Security', () => {
   createUser: fakeCreateUser,
   mfaSecretProtector: null,
   startTotpEnrollment: null,
+  verifyTotpEnrollment: null,
 };
 
     app = await createApp({
