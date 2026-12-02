@@ -182,7 +182,7 @@ export class MemoryAuthWorld {
           row.consumed = true;
         }
       }
-
+      
       const row = this.seedChallenge(input.tokenHash, {
         userId: input.userId,
         challengeType: input.challengeType,
@@ -191,6 +191,26 @@ export class MemoryAuthWorld {
       return {
         challengeId: row.challengeId,
         expiresAtUtc: new Date(Date.now() + 5 * 60 * 1000),
+      };
+    },
+
+    findByTokenHash: async (
+      tokenHash: Buffer,
+    ): Promise<AuthChallengeRecord | null> => {
+      const row = this.state.challenges.get(tokenHash.toString('hex'));
+
+      if (!row) {
+        return null;
+      }
+
+      return {
+        challengeId: row.challengeId,
+        userId: row.userId,
+        challengeType: row.challengeType,
+        failedAttempts: row.failedAttempts,
+        maxAttempts: row.maxAttempts,
+        isConsumed: row.consumed,
+        isExpired: row.expired,
       };
     },
 

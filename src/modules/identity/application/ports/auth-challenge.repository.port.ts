@@ -17,12 +17,6 @@ export interface CreatedAuthChallenge {
   readonly expiresAtUtc: Date;
 }
 
-/**
- * Estado de un desafío leído y bloqueado dentro de una transacción.
- *
- * La expiración se evalúa con el reloj de SQL Server para evitar
- * diferencias entre el reloj de la aplicación y el de la base de datos.
- */
 export interface AuthChallengeRecord {
   readonly challengeId: string;
   readonly userId: string;
@@ -38,10 +32,8 @@ export interface AuthChallengeRecord {
  */
 export interface AuthChallengeRepositoryPort {
   /**
-   * Crea un desafío y revoca los desafíos anteriores
-   * todavía activos del mismo usuario y tipo.
-   *
-   * Debe ejecutarse dentro de una transacción.
+   * Crea un desafío e invalida los anteriores activos
+   * del mismo usuario y tipo.
    */
   create(
     input: CreateAuthChallengeInput,
@@ -49,34 +41,33 @@ export interface AuthChallengeRepositoryPort {
   ): Promise<CreatedAuthChallenge>;
 
   /**
-   * Busca un desafío por el hash de su token y lo bloquea
-   * hasta el final de la transacción (UPDLOCK).
+   * Consulta preliminar sin bloqueo.
    *
-   * El bloqueo serializa solicitudes concurrentes con el mismo
-   * token: la segunda espera y luego observa el desafío consumido.
+   * Se utiliza exclusivamente para preparar operaciones
+   * externas antes de iniciar una transacción.
    *
-   * Debe ejecutarse dentro de una transacción.
+   * El resultado nunca debe considerarse autorización:
+   * findByTokenHashForUpdate debe volver a validar el estado
+   * dentro de la transacción definitiva.
+   */
+  findByTokenHash(
+    tokenHash: Buffer,
+  ): Promise<AuthChallengeRecord | null>;
+
+  /**
+   * Busca un desafío y bloquea su fila hasta finalizar
+   * la transacción.
    */
   findByTokenHashForUpdate(
     tokenHash: Buffer,
     context: TransactionContext,
   ): Promise<AuthChallengeRecord | null>;
 
-  /**
-   * Incrementa FailedAttempts de un desafío activo.
-   * No modifica desafíos consumidos ni agotados.
-   */
   registerFailedAttempt(
     challengeId: string,
     context: TransactionContext,
   ): Promise<void>;
 
-  /**
-   * Consume el desafío de forma atómica.
-   *
-   * Devuelve true únicamente si el desafío seguía sin consumir,
-   * vigente y con intentos disponibles en el momento de la escritura.
-   */
   consume(
     challengeId: string,
     context: TransactionContext,

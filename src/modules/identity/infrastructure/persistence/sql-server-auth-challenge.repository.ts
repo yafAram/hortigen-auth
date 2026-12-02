@@ -149,6 +149,76 @@ export class SqlServerAuthChallengeRepository
     };
   }
 
+
+  /**
+   * Consulta preliminar de un desafío sin adquirir bloqueos.
+   *
+   * El resultado solo permite preparar operaciones externas.
+   * La validación definitiva se realiza posteriormente mediante
+   * findByTokenHashForUpdate dentro de una transacción.
+   */
+  public async findByTokenHash(
+    tokenHash: Buffer,
+  ): Promise<AuthChallengeRecord | null> {
+    this.assertTokenHash(tokenHash);
+
+    const request = this.database.getPool().request();
+
+    request.input('tokenHash', sql.Binary, tokenHash);
+
+    const result = await request.query<AuthChallengeStateRow>(`
+      SET NOCOUNT ON;
+
+      SELECT TOP (1)
+        c.[ChallengeId] AS ChallengeId,
+        c.[UserId] AS UserId,
+        c.[ChallengeType] AS ChallengeType,
+        c.[FailedAttempts] AS FailedAttempts,
+        c.[MaxAttempts] AS MaxAttempts,
+        CAST(
+          CASE
+            WHEN c.[ConsumedAtUtc] IS NOT NULL THEN 1
+            ELSE 0
+          END AS bit
+        ) AS IsConsumed,
+        CAST(
+          CASE
+            WHEN c.[ExpiresAtUtc] <= SYSUTCDATETIME() THEN 1
+            ELSE 0
+          END AS bit
+        ) AS IsExpired
+      FROM [identity].[AuthChallenges] AS c
+      WHERE c.[TokenHash] = @tokenHash;
+    `);
+
+    const row = result.recordset[0];
+
+    if (!row) {
+      return null;
+    }
+
+    if (
+      !CHALLENGE_TYPES.includes(
+        row.ChallengeType as AuthChallengeType,
+      )
+    ) {
+      throw new Error(
+        'El tipo de desafío almacenado no está permitido.',
+      );
+    }
+
+    return {
+      challengeId: row.ChallengeId,
+      userId: row.UserId,
+      challengeType: row.ChallengeType as AuthChallengeType,
+      failedAttempts: row.FailedAttempts,
+      maxAttempts: row.MaxAttempts,
+      isConsumed: row.IsConsumed,
+      isExpired: row.IsExpired,
+    };
+  }
+
+
   public async findByTokenHashForUpdate(
     tokenHash: Buffer,
     context: TransactionContext,
