@@ -5,6 +5,10 @@ import type { AppConfig } from '../config/environment.js';
 
 import { createIdentityPersistence } from './create-identity-persistence.js';
 
+import { NodeTotpService } from '../../modules/identity/infrastructure/cryptography/node-totp.service.js';
+
+import { StartTotpEnrollmentUseCase } from '../../modules/identity/application/use-cases/start-totp-enrollment.use-case.js';
+
 import type {
   MfaSecretProtectorPort,
 } from '../../modules/identity/application/ports/mfa-secret-protector.port.js';
@@ -20,6 +24,7 @@ import { CreateUserUseCase } from '../../modules/identity/application/use-cases/
 export interface IdentityHttpDependencies {
   readonly createUser: CreateUserUseCase;
   readonly mfaSecretProtector: MfaSecretProtectorPort | null;
+  readonly startTotpEnrollment: StartTotpEnrollmentUseCase | null;
 }
 
 /**
@@ -54,6 +59,17 @@ export async function createIdentityHttpDependencies(
       unitOfWork: persistence.unitOfWork,
       passwordHasher: new Argon2PasswordHasher(),
     }),
+
+    startTotpEnrollment: mfaSecretProtector
+  ? new StartTotpEnrollmentUseCase({
+      users: persistence.users,
+      mfaMethods: persistence.mfaMethods,
+      secretProtector: mfaSecretProtector,
+      totpService: new NodeTotpService(),
+      unitOfWork: persistence.unitOfWork,
+      audit: persistence.audit,
+    })
+  : null,
 
     mfaSecretProtector,
   };

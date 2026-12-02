@@ -17,6 +17,10 @@ import { SqlServerUserCredentialRepository } from '../../modules/identity/infras
 import { SqlServerRootAdminBootstrapRepository } from '../../modules/identity/infrastructure/persistence/sql-server-root-admin-bootstrap.repository.js';
 import { SqlServerUserHierarchyRepository } from '../../modules/identity/infrastructure/persistence/sql-server-user-hierarchy.repository.js';
 
+import type { MfaMethodRepositoryPort } from '../../modules/identity/application/ports/mfa-method.repository.port.js';
+
+import { SqlServerMfaMethodRepository } from '../../modules/identity/infrastructure/persistence/sql-server-mfa-method.repository.js';
+
 /**
  * Contratos de persistencia disponibles para Identity.
  */
@@ -27,6 +31,7 @@ export interface IdentityPersistenceDependencies {
   readonly hierarchy: UserHierarchyRepositoryPort;
   readonly audit: SecurityAuditPort;
   readonly unitOfWork: UnitOfWorkPort;
+  readonly mfaMethods: MfaMethodRepositoryPort;
 }
 
 /**
@@ -45,5 +50,6 @@ export function createIdentityPersistence(
     hierarchy: new SqlServerUserHierarchyRepository(),
     audit: new SqlServerSecurityAuditRepository(),
     unitOfWork: new SqlServerUnitOfWork(database),
+    mfaMethods: new SqlServerMfaMethodRepository(database),
   };
 }

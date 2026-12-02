@@ -139,10 +139,11 @@ describe('HORTIGEN | Create User HTTP Security', () => {
       },
     };
 
-    const identity: IdentityHttpDependencies = {
-      createUser: fakeCreateUser,
-      mfaSecretProtector: null,
-    };
+   const identity: IdentityHttpDependencies = {
+  createUser: fakeCreateUser,
+  mfaSecretProtector: null,
+  startTotpEnrollment: null,
+};
 
     app = await createApp({
       config,
