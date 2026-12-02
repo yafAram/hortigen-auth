@@ -19,6 +19,12 @@ export interface UserCredentialRecord {
   readonly mustChangePassword: boolean;
 }
 
+export interface ChangePasswordPersistenceInput {
+  readonly userId: string;
+  readonly expectedPreviousHash: string;
+  readonly newPasswordHash: string;
+}
+
 /**
  * Puerto de persistencia de credenciales del módulo Identity.
  */
@@ -32,4 +38,18 @@ export interface UserCredentialRepositoryPort {
     credentials: UserCredentialRecord,
     context?: TransactionContext
   ): Promise<void>;
+
+  /**
+   * Sustituye el hash Argon2id, elimina la obligación de cambio
+   * de contraseña y actualiza PasswordChangedAtUtc.
+   *
+   * Solo escribe si el hash almacenado sigue siendo `expectedPreviousHash`
+   * (control optimista). Devuelve false si otra operación lo modificó.
+   *
+   * Debe ejecutarse dentro de una transacción.
+   */
+  changePassword(
+    input: ChangePasswordPersistenceInput,
+    context: TransactionContext
+  ): Promise<boolean>;
 }

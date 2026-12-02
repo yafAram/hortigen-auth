@@ -155,6 +155,7 @@ const identity: IdentityHttpDependencies = {
     },
   } as unknown as IdentityHttpDependencies['login'],
 
+  changePassword: null as unknown as IdentityHttpDependencies['changePassword'],
   mfaSecretProtector: null,
   startTotpEnrollment: null,
   verifyTotpEnrollment: null,

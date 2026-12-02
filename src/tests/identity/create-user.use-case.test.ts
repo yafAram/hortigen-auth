@@ -264,6 +264,10 @@ class MemoryCredentialRepository
       credentials,
     );
   }
+
+  public async changePassword(): Promise<boolean> {
+    throw new Error('No se esperaba changePassword en esta prueba.');
+  }
 }
 
 class MemoryHierarchyRepository

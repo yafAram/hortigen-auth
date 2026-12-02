@@ -19,6 +19,11 @@ import {
 } from '../../application/use-cases/login.use-case.js';
 
 import {
+  InvalidAuthChallengeError,
+  InvalidNewPasswordError,
+} from '../../domain/auth-challenge.errors.js';
+
+import {
   HttpError,
 } from '../../../../shared/presentation/http/http-error.js';
 
@@ -37,6 +42,14 @@ interface CreateUserBody {
 interface LoginBody {
   email: string;
   password: string;
+}
+
+/**
+ * Contrato HTTP para el cambio obligatorio de contraseña.
+ */
+interface ChangePasswordBody {
+  challengeToken: string;
+  newPassword: string;
 }
 
 /**
@@ -141,6 +154,89 @@ export async function registerIdentityRoutes(
          * Los errores inesperados se propagan
          * al manejador HTTP centralizado.
          */
+        throw error;
+      }
+    },
+  );
+
+  /*
+   * POST /api/v1/identity/password/change
+   *
+   * Completa el desafío PASSWORD_CHANGE emitido por el login.
+   *
+   * No emite JWT. Devuelve el siguiente desafío de autenticación
+   * (MFA_ENROLLMENT o LOGIN_MFA), que también se muestra una sola vez.
+   */
+  app.post<{ Body: ChangePasswordBody }>(
+    '/password/change',
+    {
+      config: {
+        rateLimit: {
+          max: 5,
+          timeWindow: '1 minute',
+        },
+      },
+
+      schema: {
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          required: [
+            'challengeToken',
+            'newPassword',
+          ],
+          properties: {
+            /*
+             * Token opaco de 256 bits en Base64URL (43 caracteres).
+             */
+            challengeToken: {
+              type: 'string',
+              minLength: 43,
+              maxLength: 43,
+              pattern: '^[A-Za-z0-9_-]{43}$',
+            },
+
+            newPassword: {
+              type: 'string',
+              minLength: 12,
+              maxLength: 1024,
+            },
+          },
+        },
+      },
+    },
+    async (
+      request: FastifyRequest<{ Body: ChangePasswordBody }>,
+      reply,
+    ) => {
+      try {
+        const result = await dependencies.changePassword.execute({
+          challengeToken: request.body.challengeToken,
+          newPassword: request.body.newPassword,
+        });
+
+        return reply.code(200).send({
+          success: true,
+          data: result,
+        });
+      } catch (error) {
+        /*
+         * Todos los rechazos del desafío comparten respuesta:
+         * no se distingue entre inexistente, vencido, consumido,
+         * agotado o de otro tipo.
+         */
+        if (error instanceof InvalidAuthChallengeError) {
+          throw HttpError.invalidChallenge();
+        }
+
+        /*
+         * La política de contraseñas usa un catálogo cerrado
+         * de mensajes definido en el dominio.
+         */
+        if (error instanceof InvalidNewPasswordError) {
+          throw HttpError.invalidPassword(error.message);
+        }
+
         throw error;
       }
     },
