@@ -173,6 +173,8 @@ function createFixture(): Fixture {
       };
     },
 
+    findByTokenHash: async () => null,
+
     findByTokenHashForUpdate: async () => {
       throw new Error('No se esperaba findByTokenHashForUpdate en esta prueba.');
     },

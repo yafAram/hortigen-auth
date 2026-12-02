@@ -189,13 +189,9 @@ describe('HORTIGEN AUTH | POST /api/v1/identity/password/change', () => {
     }
   });
 
+  
   test('04. Rechaza cuerpos inválidos antes de llegar al caso de uso', async () => {
     let called = false;
-
-    const app = await createHarness(async () => {
-      called = true;
-      return successOutput();
-    });
 
     const invalidPayloads = [
       {},
@@ -205,25 +201,44 @@ describe('HORTIGEN AUTH | POST /api/v1/identity/password/change', () => {
       { challengeToken: `${'A'.repeat(42)}+`, newPassword: VALID_PASSWORD },
       { challengeToken: VALID_TOKEN, newPassword: 'corta' },
       { challengeToken: VALID_TOKEN, newPassword: 'a'.repeat(1025) },
-      { challengeToken: VALID_TOKEN, newPassword: VALID_PASSWORD, role: 'ROOT_ADMIN' },
+      {
+        challengeToken: VALID_TOKEN,
+        newPassword: VALID_PASSWORD,
+        role: 'ROOT_ADMIN',
+      },
     ];
 
-    try {
-      for (const payload of invalidPayloads) {
+    for (const payload of invalidPayloads) {
+      // Cada caso tiene su propio rate limiter aislado.
+      const app = await createHarness(async () => {
+        called = true;
+        return successOutput();
+      });
+
+      try {
         const response = await app.inject({
           method: 'POST',
           url: '/api/v1/identity/password/change',
           payload,
         });
 
-        assert.equal(response.statusCode, 400);
+        assert.equal(
+          response.statusCode,
+          400,
+          `Payload inválido: ${JSON.stringify(payload)}`,
+        );
+      } finally {
+        await app.close();
       }
-
-      assert.equal(called, false);
-    } finally {
-      await app.close();
     }
+
+    assert.equal(
+      called,
+      false,
+      'El caso de uso no debe ejecutarse ante cuerpos inválidos.',
+    );
   });
+
 
   test('05. Aplica un límite de 5 solicitudes por minuto', async () => {
     const app = await createHarness(async () => {
