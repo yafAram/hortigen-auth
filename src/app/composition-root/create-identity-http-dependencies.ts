@@ -27,6 +27,10 @@ import { CreateUserUseCase } from '../../modules/identity/application/use-cases/
 
 import { LoginUseCase } from '../../modules/identity/application/use-cases/login.use-case.js';
 
+import { CompleteAuthChallengeUseCase } from '../../modules/identity/application/use-cases/complete-auth-challenge.use-case.js';
+
+import { ChangePasswordUseCase } from '../../modules/identity/application/use-cases/change-password.use-case.js';
+
 import { OpaqueTokenService } from '../../shared/infrastructure/cryptography/opaque-token.service.js';
 
 import { Sha256TokenHasher } from '../../shared/infrastructure/cryptography/sha256-token-hasher.js';
@@ -41,6 +45,8 @@ export interface IdentityHttpDependencies {
   readonly createUser: CreateUserUseCase;
 
   readonly login: LoginUseCase;
+
+  readonly changePassword: ChangePasswordUseCase;
 
   readonly verifyTotpEnrollment: VerifyTotpEnrollmentUseCase | null;
 
@@ -143,6 +149,38 @@ export async function createIdentityHttpDependencies(
   });
 
   /*
+   * Motor de desafíos: validación, consumo único, expiración
+   * y control de intentos. Lo reutilizan los casos de uso que
+   * completan un requisito de autenticación.
+   */
+  const tokenHasher = new Sha256TokenHasher();
+
+  const challengeEngine = new CompleteAuthChallengeUseCase({
+    authChallenges: persistence.authChallenges,
+    tokenHasher,
+    unitOfWork: persistence.unitOfWork,
+    audit: persistence.audit,
+  });
+
+  /*
+   * Caso de uso: cambio obligatorio de contraseña.
+   *
+   * No emite JWT. Devuelve el siguiente desafío
+   * (MFA_ENROLLMENT o LOGIN_MFA).
+   */
+  const changePassword = new ChangePasswordUseCase({
+    challengeEngine,
+    users: persistence.users,
+    credentials: persistence.credentials,
+    passwordHasher,
+    sessionRevocation: persistence.sessionRevocation,
+    authChallenges: persistence.authChallenges,
+    tokenGenerator: new OpaqueTokenService(),
+    tokenHasher,
+    audit: persistence.audit,
+  });
+
+  /*
    * Caso de uso: confirmación de inscripción TOTP.
    */
   const verifyTotpEnrollment =
@@ -176,6 +214,8 @@ export async function createIdentityHttpDependencies(
     createUser,
 
     login,
+
+    changePassword,
 
     verifyTotpEnrollment,
 

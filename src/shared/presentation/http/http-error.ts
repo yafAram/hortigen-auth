@@ -41,6 +41,30 @@ export class HttpError extends Error {
   }
 
   /**
+   * Error genérico para desafíos de autenticación inválidos,
+   * vencidos, consumidos, agotados o de tipo incorrecto.
+   *
+   * No revela cuál de esas condiciones ocurrió.
+   */
+  public static invalidChallenge(): HttpError {
+    return new HttpError(
+      401,
+      'El desafío de autenticación no es válido o ha vencido.',
+      'Unauthorized',
+    );
+  }
+
+  /**
+   * Error de política de contraseñas.
+   *
+   * El mensaje procede de un catálogo cerrado del dominio,
+   * nunca de texto arbitrario del cliente.
+   */
+  public static invalidPassword(message: string): HttpError {
+    return new HttpError(400, message, 'Bad Request');
+  }
+
+  /**
    * Error para usuarios autenticados sin permisos.
    */
   public static forbidden(): HttpError {

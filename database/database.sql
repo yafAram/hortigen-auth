@@ -1,6 +1,6 @@
 /*
  HORTIGEN AUTH - Initial Database Foundation
- Target: Microsoft SQL Server 2022 | Database: HORTIGEN_AUTH | Migration: 001
+ Target: Microsoft SQL Server 2022 | Database: HORTIGEN | Migration: 001
  Execute using a controlled deployment/admin account in SSMS.
  No default ROOT_ADMIN, password, SQL login or secret is created by this script.
  Password hashing, MFA encryption, token generation and authorization decisions

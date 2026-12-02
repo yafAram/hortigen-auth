@@ -7,6 +7,7 @@ import type { UserStatusRepositoryPort } from '../../modules/identity/applicatio
 import type { MfaMethodRepositoryPort } from '../../modules/identity/application/ports/mfa-method.repository.port.js';
 import type { LoginAttemptRepositoryPort } from '../../modules/identity/application/ports/login-attempt.repository.port.js';
 import type { AuthChallengeRepositoryPort } from '../../modules/identity/application/ports/auth-challenge.repository.port.js';
+import type { SessionRevocationRepositoryPort } from '../../modules/identity/application/ports/session-revocation.repository.port.js';
 
 import type { UnitOfWorkPort } from '../../shared/application/ports/unit-of-work.port.js';
 import type { SecurityAuditPort } from '../../shared/application/ports/security-audit.port.js';
@@ -23,6 +24,7 @@ import { SqlServerUserHierarchyRepository } from '../../modules/identity/infrast
 import { SqlServerMfaMethodRepository } from '../../modules/identity/infrastructure/persistence/sql-server-mfa-method.repository.js';
 import { SqlServerLoginAttemptRepository } from '../../modules/identity/infrastructure/persistence/sql-server-login-attempt.repository.js';
 import { SqlServerAuthChallengeRepository } from '../../modules/identity/infrastructure/persistence/sql-server-auth-challenge.repository.js';
+import { SqlServerSessionRevocationRepository } from '../../modules/identity/infrastructure/persistence/sql-server-session-revocation.repository.js';
 
 /**
  * Contratos de persistencia disponibles para Identity.
@@ -42,6 +44,7 @@ export interface IdentityPersistenceDependencies {
   readonly mfaMethods: MfaMethodRepositoryPort;
   readonly loginAttempts: LoginAttemptRepositoryPort;
   readonly authChallenges: AuthChallengeRepositoryPort;
+  readonly sessionRevocation: SessionRevocationRepositoryPort;
 }
 
 /**
@@ -78,5 +81,8 @@ export function createIdentityPersistence(
 
     authChallenges:
       new SqlServerAuthChallengeRepository(database),
+
+    sessionRevocation:
+      new SqlServerSessionRevocationRepository(),
   };
 }

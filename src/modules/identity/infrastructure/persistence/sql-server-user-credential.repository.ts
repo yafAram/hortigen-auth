@@ -3,7 +3,8 @@ import sql from 'mssql';
 import type {
   UserCredentialRepositoryPort,
   UserCredentialRecord,
-  PasswordAlgorithm
+  PasswordAlgorithm,
+  ChangePasswordPersistenceInput
 } from '../../application/ports/user-credential.repository.port.js';
 
 import type { TransactionContext } from '../../../../shared/application/ports/transaction-context.port.js';
@@ -102,6 +103,43 @@ export class SqlServerUserCredentialRepository
           @mustChangePassword
         );
     `);
+  }
+
+  public async changePassword(
+    input: ChangePasswordPersistenceInput,
+    context: TransactionContext
+  ): Promise<boolean> {
+    const request = this.createRequest(context);
+
+    request
+      .input('userId', sql.UniqueIdentifier, input.userId)
+      .input(
+        'expectedPreviousHash',
+        sql.NVarChar(512),
+        input.expectedPreviousHash
+      )
+      .input(
+        'newPasswordHash',
+        sql.NVarChar(512),
+        input.newPasswordHash
+      );
+
+    /*
+     * Control optimista: si otra transacción cambió el hash entre
+     * la lectura y esta escritura, no se actualiza ninguna fila.
+     */
+    const result = await request.query(`
+      UPDATE [identity].[UserCredentials]
+      SET
+        [PasswordHash] = @newPasswordHash,
+        [PasswordAlgorithm] = 'ARGON2ID',
+        [MustChangePassword] = 0,
+        [PasswordChangedAtUtc] = SYSUTCDATETIME()
+      WHERE [UserId] = @userId
+        AND [PasswordHash] = @expectedPreviousHash;
+    `);
+
+    return result.rowsAffected[0] === 1;
   }
 
   private mapToDomain(

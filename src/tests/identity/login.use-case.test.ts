@@ -118,6 +118,10 @@ function createFixture(): Fixture {
     }),
 
     save: async () => undefined,
+
+    changePassword: async () => {
+      throw new Error('No se esperaba changePassword en esta prueba.');
+    },
   };
 
   const passwordHasher: LoginUseCaseDependencies['passwordHasher'] = {
@@ -167,6 +171,18 @@ function createFixture(): Fixture {
         challengeId: randomUUID(),
         expiresAtUtc: new Date(Date.now() + 5 * 60 * 1000),
       };
+    },
+
+    findByTokenHashForUpdate: async () => {
+      throw new Error('No se esperaba findByTokenHashForUpdate en esta prueba.');
+    },
+
+    registerFailedAttempt: async () => {
+      throw new Error('No se esperaba registerFailedAttempt en esta prueba.');
+    },
+
+    consume: async () => {
+      throw new Error('No se esperaba consume en esta prueba.');
     },
   };
 
