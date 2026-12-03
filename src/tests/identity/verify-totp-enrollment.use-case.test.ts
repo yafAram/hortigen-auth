@@ -82,7 +82,8 @@ function createFixture(
   const dependencies: VerifyTotpEnrollmentDependencies = {
     mfaMethods: {
       createPending: async () => undefined,
-
+      findVerifiedTotpByUserId: async () => null,
+      updateLastAcceptedTotpStep: async () => false,
       findPendingByUserId: async () => pending,
 
       confirmPending: async (input) => {

@@ -48,12 +48,15 @@ function createTestConfig(): AppConfig {
       requestTimeoutMs: 1000,
     },
 
-    jwt: {
-      issuer: 'https://auth.hortigen.local',
-      audience: 'hortigen-api',
-      publicKey: '',
-    },
-
+jwt: {
+  issuer: 'https://auth.hortigen.local',
+  audience: 'hortigen-api',
+  publicKey: '',
+  privateKey: '',
+  accessTokenTtlSeconds: 300,
+  sessionTtlDays: 30,
+  refreshTokenTtlDays: 30,
+},
     rateLimit: {
       redisUrl: '',
       trustedProxyIps: [],

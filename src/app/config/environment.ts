@@ -1,5 +1,7 @@
 
 import 'dotenv/config';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 export interface AppConfig {
   readonly appName: string;
@@ -62,6 +64,50 @@ function readString(
     ? fallback
     : value.trim();
 }
+
+
+/**
+ * Lee una clave PEM desde una variable de entorno o un archivo.
+ *
+ * Prioridad:
+ * 1. Valor PEM configurado directamente en la variable.
+ * 2. Archivo PEM indicado por la variable de ruta.
+ *
+ * Si no existe ninguno, devuelve una cadena vacía.
+ */
+function readPemKey(
+  valueVariable: string,
+  fileVariable: string,
+  defaultFile: string,
+): string {
+  const inlineValue = process.env[valueVariable];
+
+  if (inlineValue && inlineValue.trim().length > 0) {
+    return inlineValue.replace(/\\n/g, '\n');
+  }
+
+  const configuredPath = readString(
+    fileVariable,
+    defaultFile,
+  );
+
+  const absolutePath = resolve(process.cwd(), configuredPath);
+
+  if (!existsSync(absolutePath)) {
+    return '';
+  }
+
+  const content = readFileSync(absolutePath, 'utf8');
+
+  if (content.trim().length === 0) {
+    throw new Error(
+      `El archivo configurado en ${fileVariable} está vacío.`,
+    );
+  }
+
+  return content;
+}
+
 
 /**
  * Lee secretos preservando exactamente su contenido.
@@ -290,45 +336,49 @@ export function loadConfig(): AppConfig {
     ),
 
     jwt: {
-      issuer: readString(
-        'JWT_ISSUER',
-        'https://auth.hortigen.local',
-      ),
+  issuer: readString(
+    'JWT_ISSUER',
+    'https://auth.hortigen.local',
+  ),
 
-      audience: readString(
-        'JWT_AUDIENCE',
-        'hortigen-api',
-      ),
+  audience: readString(
+    'JWT_AUDIENCE',
+    'hortigen-api',
+  ),
 
-      publicKey: readSecret(
-        'JWT_PUBLIC_KEY',
-      ).replace(/\\n/g, '\n'),
+  publicKey: readPemKey(
+    'JWT_PUBLIC_KEY',
+    'JWT_PUBLIC_KEY_FILE',
+    '.secrets/jwt-public.pem',
+  ),
 
-      privateKey: readSecret(
-        'JWT_PRIVATE_KEY',
-      ).replace(/\\n/g, '\n'),
+  privateKey: readPemKey(
+    'JWT_PRIVATE_KEY',
+    'JWT_PRIVATE_KEY_FILE',
+    '.secrets/jwt-private.pem',
+  ),
 
-      accessTokenTtlSeconds: readInteger(
-        'JWT_ACCESS_TTL_SECONDS',
-        300,
-        60,
-        900,
-      ),
+  accessTokenTtlSeconds: readInteger(
+    'JWT_ACCESS_TTL_SECONDS',
+    300,
+    60,
+    900,
+  ),
 
-      sessionTtlDays: readInteger(
-        'AUTH_SESSION_TTL_DAYS',
-        30,
-        1,
-        90,
-      ),
+  sessionTtlDays: readInteger(
+    'AUTH_SESSION_TTL_DAYS',
+    30,
+    1,
+    90,
+  ),
 
-      refreshTokenTtlDays: readInteger(
-        'AUTH_REFRESH_TTL_DAYS',
-        30,
-        1,
-        90,
-      ),
-    },
+  refreshTokenTtlDays: readInteger(
+    'AUTH_REFRESH_TTL_DAYS',
+    30,
+    1,
+    90,
+  ),
+},
 
     rateLimit: {
       redisUrl: rateLimitRedisUrl,

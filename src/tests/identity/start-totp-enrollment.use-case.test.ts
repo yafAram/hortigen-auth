@@ -103,6 +103,9 @@ function createFixture(
         }
       },
 
+      findVerifiedTotpByUserId: async () => null,
+      updateLastAcceptedTotpStep: async () => false,
+
       findPendingByUserId: async () => null,
       confirmPending: async () => false,
     },

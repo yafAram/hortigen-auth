@@ -77,11 +77,15 @@ describe('RS256 Authentication Guards', () => {
   timeoutMs: 5000,
 },
 
-      jwt: {
-        issuer: ISSUER,
-        audience: AUDIENCE,
-        publicKey,
-      },
+     jwt: {
+  issuer: ISSUER,
+  audience: AUDIENCE,
+  publicKey,
+  privateKey: '',
+  accessTokenTtlSeconds: 300,
+  sessionTtlDays: 30,
+  refreshTokenTtlDays: 30,
+},
 
 
       

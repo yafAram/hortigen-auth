@@ -9,6 +9,9 @@ import type { LoginAttemptRepositoryPort } from '../../modules/identity/applicat
 import type { AuthChallengeRepositoryPort } from '../../modules/identity/application/ports/auth-challenge.repository.port.js';
 import type { SessionRevocationRepositoryPort } from '../../modules/identity/application/ports/session-revocation.repository.port.js';
 
+
+import type {RefreshTokenRepositoryPort,} from '../../modules/identity/application/ports/refresh-token.repository.port.js';
+
 import type { UnitOfWorkPort } from '../../shared/application/ports/unit-of-work.port.js';
 import type { SecurityAuditPort } from '../../shared/application/ports/security-audit.port.js';
 
@@ -25,6 +28,11 @@ import { SqlServerMfaMethodRepository } from '../../modules/identity/infrastruct
 import { SqlServerLoginAttemptRepository } from '../../modules/identity/infrastructure/persistence/sql-server-login-attempt.repository.js';
 import { SqlServerAuthChallengeRepository } from '../../modules/identity/infrastructure/persistence/sql-server-auth-challenge.repository.js';
 import { SqlServerSessionRevocationRepository } from '../../modules/identity/infrastructure/persistence/sql-server-session-revocation.repository.js';
+
+import type {UserSessionRepositoryPort,} from '../../modules/identity/application/ports/user-session.repository.port.js';
+
+import {SqlServerUserSessionRepository,} from '../../modules/identity/infrastructure/persistence/sql-server-user-session.repository.js';
+import {SqlServerRefreshTokenRepository,} from '../../modules/identity/infrastructure/persistence/sql-server-refresh-token.repository.js';
 
 /**
  * Contratos de persistencia disponibles para Identity.
@@ -45,6 +53,8 @@ export interface IdentityPersistenceDependencies {
   readonly loginAttempts: LoginAttemptRepositoryPort;
   readonly authChallenges: AuthChallengeRepositoryPort;
   readonly sessionRevocation: SessionRevocationRepositoryPort;
+  readonly sessions: UserSessionRepositoryPort;
+  readonly refreshTokens: RefreshTokenRepositoryPort;
 }
 
 /**
@@ -84,5 +94,9 @@ export function createIdentityPersistence(
 
     sessionRevocation:
       new SqlServerSessionRevocationRepository(),
-  };
+    
+      sessions: new SqlServerUserSessionRepository(database),
+    refreshTokens:
+      new SqlServerRefreshTokenRepository(),
+    };
 }

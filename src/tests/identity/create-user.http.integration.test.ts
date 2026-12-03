@@ -138,10 +138,14 @@ describe('HORTIGEN | Create User HTTP Security', () => {
       },
 
       jwt: {
-        issuer: ISSUER,
-        audience: AUDIENCE,
-        publicKey,
-      },
+  issuer: ISSUER,
+  audience: AUDIENCE,
+  publicKey,
+  privateKey: '',
+  accessTokenTtlSeconds: 300,
+  sessionTtlDays: 30,
+  refreshTokenTtlDays: 30,
+},
     };
 
 const identity: IdentityHttpDependencies = {

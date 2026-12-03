@@ -16,40 +16,58 @@ export interface PendingMfaMethod {
   readonly createdAtUtc: Date;
 }
 
+/**
+ * Método TOTP que ya fue confirmado por el usuario.
+ */
+export interface VerifiedMfaMethod {
+  readonly mfaMethodId: string;
+  readonly userId: string;
+  readonly secretCiphertext: string;
+  readonly encryptionKeyVersion: string;
+}
+
+/**
+ * Datos necesarios para confirmar una inscripción TOTP.
+ */
 export interface ConfirmPendingMfaMethodInput {
   readonly mfaMethodId: string;
   readonly userId: string;
   readonly timeStep: number;
 }
 
-/**
- * Puerto de persistencia de métodos MFA.
- */
 export interface MfaMethodRepositoryPort {
   createPending(
     input: CreatePendingMfaMethodInput,
     context: TransactionContext,
   ): Promise<void>;
 
-  /**
-   * Recupera una inscripción pendiente vigente.
-   *
-   * Puede consultarse fuera de una transacción para
-   * no mantener SQL abierto durante el descifrado.
-   */
   findPendingByUserId(
     userId: string,
     context?: TransactionContext,
   ): Promise<PendingMfaMethod | null>;
 
-  /**
-   * Confirma atómicamente una inscripción pendiente.
-   *
-   * Impide confirmar un método vencido o aceptar
-   * un intervalo TOTP ya utilizado.
-   */
   confirmPending(
     input: ConfirmPendingMfaMethodInput,
+    context: TransactionContext,
+  ): Promise<boolean>;
+
+  /**
+   * Recupera el método TOTP principal y verificado.
+   * El ciphertext se descifra fuera de la transacción SQL.
+   */
+  findVerifiedTotpByUserId(
+    userId: string,
+  ): Promise<VerifiedMfaMethod | null>;
+
+  /**
+   * Registra el intervalo TOTP aceptado.
+   * Solo permite avanzar; nunca aceptar el mismo intervalo
+   * ni uno anterior.
+   */
+  updateLastAcceptedTotpStep(
+    mfaMethodId: string,
+    userId: string,
+    timeStep: number,
     context: TransactionContext,
   ): Promise<boolean>;
 }
