@@ -24,41 +24,44 @@ import {
 } from '../../domain/auth-challenge.errors.js';
 
 import {
+  MfaEnrollmentNotAllowedError,
+  MfaMethodAlreadyExistsError,
+} from '../../domain/mfa.errors.js';
+
+import {
   HttpError,
 } from '../../../../shared/presentation/http/http-error.js';
 
-/**
- * Contrato HTTP para creación de usuarios.
- */
 interface CreateUserBody {
   email: string;
   displayName: string;
   temporaryPassword: string;
 }
 
-/**
- * Contrato HTTP para autenticación inicial.
- */
 interface LoginBody {
   email: string;
   password: string;
 }
 
-/**
- * Contrato HTTP para el cambio obligatorio de contraseña.
- */
 interface ChangePasswordBody {
   challengeToken: string;
   newPassword: string;
 }
 
+interface StartTotpEnrollmentBody {
+  challengeToken: string;
+}
+
+interface VerifyTotpEnrollmentBody {
+  challengeToken: string;
+  code: string;
+}
+
 /**
  * Registra las rutas HTTP del módulo Identity.
  *
- * Las rutas únicamente traducen solicitudes HTTP
- * a llamadas de casos de uso.
- *
- * Las reglas de negocio permanecen en Application.
+ * Las rutas traducen solicitudes HTTP a casos de uso.
+ * No contienen reglas de negocio ni acceso directo a SQL.
  */
 export async function registerIdentityRoutes(
   app: FastifyInstance,
@@ -67,21 +70,10 @@ export async function registerIdentityRoutes(
 
   /*
    * POST /api/v1/identity/login
-   *
-   * Autenticación inicial mediante correo y contraseña.
-   *
-   * No emite JWT. Devuelve un desafío temporal
-   * que debe completarse mediante el siguiente factor.
    */
   app.post<{ Body: LoginBody }>(
     '/login',
     {
-      /*
-       * Límite específico de autenticación.
-       *
-       * El plugin utiliza Redis cuando está configurado.
-       * La clave predeterminada se basa en la IP del cliente.
-       */
       config: {
         rateLimit: {
           max: 5,
@@ -89,17 +81,11 @@ export async function registerIdentityRoutes(
         },
       },
 
-      /*
-       * Contrato estricto de entrada.
-       */
       schema: {
         body: {
           type: 'object',
           additionalProperties: false,
-          required: [
-            'email',
-            'password',
-          ],
+          required: ['email', 'password'],
           properties: {
             email: {
               type: 'string',
@@ -107,7 +93,6 @@ export async function registerIdentityRoutes(
               maxLength: 320,
               pattern: '^\\S+@\\S+\\.\\S+$',
             },
-
             password: {
               type: 'string',
               minLength: 1,
@@ -127,33 +112,15 @@ export async function registerIdentityRoutes(
           password: request.body.password,
         });
 
-        /*
-         * El desafío se devuelve una sola vez.
-         * En SQL Server únicamente se conserva su hash.
-         */
         return reply.code(200).send({
           success: true,
           data: result,
         });
       } catch (error) {
-        /*
-         * Se utiliza una respuesta idéntica para:
-         * - Usuario inexistente.
-         * - Contraseña incorrecta.
-         * - Cuenta bloqueada.
-         * - Cuenta suspendida o deshabilitada.
-         *
-         * No exponemos información sobre el estado
-         * o la existencia de una cuenta.
-         */
         if (error instanceof InvalidLoginError) {
           throw HttpError.invalidCredentials();
         }
 
-        /*
-         * Los errores inesperados se propagan
-         * al manejador HTTP centralizado.
-         */
         throw error;
       }
     },
@@ -161,11 +128,6 @@ export async function registerIdentityRoutes(
 
   /*
    * POST /api/v1/identity/password/change
-   *
-   * Completa el desafío PASSWORD_CHANGE emitido por el login.
-   *
-   * No emite JWT. Devuelve el siguiente desafío de autenticación
-   * (MFA_ENROLLMENT o LOGIN_MFA), que también se muestra una sola vez.
    */
   app.post<{ Body: ChangePasswordBody }>(
     '/password/change',
@@ -186,16 +148,12 @@ export async function registerIdentityRoutes(
             'newPassword',
           ],
           properties: {
-            /*
-             * Token opaco de 256 bits en Base64URL (43 caracteres).
-             */
             challengeToken: {
               type: 'string',
               minLength: 43,
               maxLength: 43,
               pattern: '^[A-Za-z0-9_-]{43}$',
             },
-
             newPassword: {
               type: 'string',
               minLength: 12,
@@ -220,21 +178,160 @@ export async function registerIdentityRoutes(
           data: result,
         });
       } catch (error) {
-        /*
-         * Todos los rechazos del desafío comparten respuesta:
-         * no se distingue entre inexistente, vencido, consumido,
-         * agotado o de otro tipo.
-         */
         if (error instanceof InvalidAuthChallengeError) {
           throw HttpError.invalidChallenge();
         }
 
-        /*
-         * La política de contraseñas usa un catálogo cerrado
-         * de mensajes definido en el dominio.
-         */
         if (error instanceof InvalidNewPasswordError) {
           throw HttpError.invalidPassword(error.message);
+        }
+
+        throw error;
+      }
+    },
+  );
+
+  /*
+   * POST /api/v1/identity/mfa/totp/enrollment
+   *
+   * Inicia la inscripción TOTP.
+   *
+   * El usuario se obtiene del desafío, nunca del body.
+   */
+  app.post<{ Body: StartTotpEnrollmentBody }>(
+    '/mfa/totp/enrollment',
+    {
+      config: {
+        rateLimit: {
+          max: 3,
+          timeWindow: '1 minute',
+        },
+      },
+
+      schema: {
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['challengeToken'],
+          properties: {
+            challengeToken: {
+              type: 'string',
+              minLength: 43,
+              maxLength: 43,
+              pattern: '^[A-Za-z0-9_-]{43}$',
+            },
+          },
+        },
+      },
+    },
+    async (
+      request: FastifyRequest<{ Body: StartTotpEnrollmentBody }>,
+      reply,
+    ) => {
+      if (!dependencies.startTotpEnrollment) {
+        throw HttpError.serviceUnavailable();
+      }
+
+      try {
+        const result =
+          await dependencies.startTotpEnrollment.execute({
+            challengeToken: request.body.challengeToken,
+          });
+
+        return reply.code(200).send({
+          success: true,
+          data: result,
+        });
+      } catch (error) {
+        if (error instanceof InvalidAuthChallengeError) {
+          throw HttpError.invalidChallenge();
+        }
+
+        if (error instanceof MfaMethodAlreadyExistsError) {
+          throw HttpError.conflict();
+        }
+
+        if (error instanceof MfaEnrollmentNotAllowedError) {
+          throw HttpError.invalidChallenge();
+        }
+
+        throw error;
+      }
+    },
+  );
+
+  /*
+   * POST /api/v1/identity/mfa/totp/enrollment/verify
+   *
+   * Verifica el primer código TOTP.
+   *
+   * Si el código es correcto:
+   * - Confirma el método.
+   * - Cambia el estado del usuario.
+   * - Registra auditoría.
+   * - Consume el desafío.
+   */
+  app.post<{ Body: VerifyTotpEnrollmentBody }>(
+    '/mfa/totp/enrollment/verify',
+    {
+      config: {
+        rateLimit: {
+          max: 5,
+          timeWindow: '1 minute',
+        },
+      },
+
+      schema: {
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          required: [
+            'challengeToken',
+            'code',
+          ],
+          properties: {
+            challengeToken: {
+              type: 'string',
+              minLength: 43,
+              maxLength: 43,
+              pattern: '^[A-Za-z0-9_-]{43}$',
+            },
+            code: {
+              type: 'string',
+              minLength: 6,
+              maxLength: 6,
+              pattern: '^\\d{6}$',
+            },
+          },
+        },
+      },
+    },
+    async (
+      request: FastifyRequest<{ Body: VerifyTotpEnrollmentBody }>,
+      reply,
+    ) => {
+      if (!dependencies.verifyTotpEnrollment) {
+        throw HttpError.serviceUnavailable();
+      }
+
+      try {
+        const result =
+          await dependencies.verifyTotpEnrollment.execute({
+            challengeToken: request.body.challengeToken,
+            code: request.body.code,
+          });
+
+        return reply.code(200).send({
+          success: true,
+          data: result,
+        });
+      } catch (error) {
+        if (error instanceof InvalidAuthChallengeError) {
+          throw HttpError.invalidChallenge();
+        }
+
+        if (error instanceof MfaEnrollmentNotAllowedError) {
+          throw HttpError.invalidChallenge();
         }
 
         throw error;
@@ -272,13 +369,11 @@ export async function registerIdentityRoutes(
               maxLength: 320,
               pattern: '^\\S+@\\S+\\.\\S+$',
             },
-
             displayName: {
               type: 'string',
               minLength: 2,
               maxLength: 160,
             },
-
             temporaryPassword: {
               type: 'string',
               minLength: 12,
@@ -327,8 +422,4 @@ export async function registerIdentityRoutes(
       }
     },
   );
-
-
-
-  
 }

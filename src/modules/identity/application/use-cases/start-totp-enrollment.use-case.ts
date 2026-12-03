@@ -1,21 +1,60 @@
 
 import { randomUUID } from 'node:crypto';
 
-import type { UserRepositoryPort } from '../ports/user.repository.port.js';
-import type { MfaMethodRepositoryPort } from '../ports/mfa-method.repository.port.js';
-import type { MfaSecretProtectorPort } from '../ports/mfa-secret-protector.port.js';
-import type { TotpServicePort } from '../ports/totp-service.port.js';
+import type {
+  AuthChallengeRecord,
+  AuthChallengeRepositoryPort,
+} from '../ports/auth-challenge.repository.port.js';
 
-import type { UnitOfWorkPort } from '../../../../shared/application/ports/unit-of-work.port.js';
-import type { SecurityAuditPort } from '../../../../shared/application/ports/security-audit.port.js';
+import type {
+  UserRepositoryPort,
+} from '../ports/user.repository.port.js';
 
-import { MfaEnrollmentNotAllowedError } from '../../domain/mfa.errors.js';
+import type {
+  MfaMethodRepositoryPort,
+} from '../ports/mfa-method.repository.port.js';
+
+import type {
+  MfaSecretProtectorPort,
+} from '../ports/mfa-secret-protector.port.js';
+
+import type {
+  TotpServicePort,
+} from '../ports/totp-service.port.js';
+
+import type {
+  TokenHasher,
+} from './login.use-case.js';
+
+import type {
+  CompleteAuthChallengeUseCase,
+} from './complete-auth-challenge.use-case.js';
+
+import type {
+  UnitOfWorkPort,
+} from '../../../../shared/application/ports/unit-of-work.port.js';
+
+import type {
+  SecurityAuditPort,
+} from '../../../../shared/application/ports/security-audit.port.js';
+
+import {
+  InvalidAuthChallengeError,
+} from '../../domain/auth-challenge.errors.js';
 
 const MFA_ISSUER = 'HORTIGEN';
-const ENROLLMENT_TTL_SECONDS = 600;
+
+/**
+ * Duración máxima nominal del desafío.
+ *
+ * La expiración real del desafío se valida en SQL Server.
+ * El cliente debe conservar también el expiresAtUtc recibido
+ * en la respuesta del login.
+ */
+const ENROLLMENT_TTL_SECONDS = 300;
 
 export interface StartTotpEnrollmentInput {
-  readonly userId: string;
+  readonly challengeToken: string;
 }
 
 export interface StartTotpEnrollmentOutput {
@@ -25,32 +64,26 @@ export interface StartTotpEnrollmentOutput {
   readonly expiresInSeconds: number;
 }
 
-/**
- * Dependencias del caso de uso.
- *
- * Todas las dependencias son puertos de aplicación.
- */
 export interface StartTotpEnrollmentDependencies {
   readonly users: UserRepositoryPort;
   readonly mfaMethods: MfaMethodRepositoryPort;
+  readonly authChallenges: AuthChallengeRepositoryPort;
   readonly secretProtector: MfaSecretProtectorPort;
   readonly totpService: TotpServicePort;
+  readonly tokenHasher: TokenHasher;
+  readonly challengeEngine: CompleteAuthChallengeUseCase;
   readonly unitOfWork: UnitOfWorkPort;
   readonly audit: SecurityAuditPort;
 }
 
 /**
- * Inicia la inscripción de un usuario mediante TOTP.
+ * Inicia la inscripción TOTP utilizando un desafío temporal.
  *
- * Flujo:
- * 1. Comprueba la elegibilidad del usuario.
- * 2. Genera un secreto aleatorio.
- * 3. Protege el secreto con OpenBao.
- * 4. Persiste el ciphertext en una transacción.
- * 5. Registra el evento de auditoría.
- * 6. Devuelve los datos de aprovisionamiento al usuario.
+ * El cliente no proporciona userId.
+ * La identidad se obtiene exclusivamente del desafío.
  *
- * El usuario todavía no queda activo.
+ * OpenBao se utiliza fuera de la transacción SQL.
+ * El desafío permanece activo hasta confirmar el primer TOTP.
  */
 export class StartTotpEnrollmentUseCase {
   public constructor(
@@ -60,25 +93,29 @@ export class StartTotpEnrollmentUseCase {
   public async execute(
     input: StartTotpEnrollmentInput,
   ): Promise<StartTotpEnrollmentOutput> {
+    const challenge = await this.findPreflightChallenge(
+      input.challengeToken,
+    );
 
     /*
-     * Primera comprobación para evitar llamadas innecesarias
-     * al proveedor criptográfico.
+     * Validación preliminar del usuario.
+     *
+     * Evita solicitar operaciones criptográficas a OpenBao
+     * cuando el usuario ya no es elegible.
      */
     const initialUser = await this.dependencies.users.findById(
-      input.userId,
+      challenge.userId,
     );
 
     if (
       !initialUser ||
       initialUser.status !== 'MFA_ENROLLMENT_REQUIRED'
     ) {
-      throw new MfaEnrollmentNotAllowedError();
+      throw new InvalidAuthChallengeError('REQUIREMENT_NOT_MET');
     }
 
     /*
-     * La generación y el cifrado se realizan fuera de la
-     * transacción SQL.
+     * Generación y cifrado fuera de la transacción SQL.
      */
     const secret = this.dependencies.totpService.generateSecret();
 
@@ -86,28 +123,42 @@ export class StartTotpEnrollmentUseCase {
       await this.dependencies.secretProtector.protect(secret);
 
     const versionMatch = /^vault:(v\d+):/.exec(ciphertext);
+    const encryptionKeyVersion = versionMatch?.[1];
 
-    if (!versionMatch) {
+    if (!encryptionKeyVersion) {
       throw new Error(
         'OpenBao devolvió un ciphertext con versión inválida.',
       );
     }
 
-    const encryptionKeyVersion = versionMatch[1]!;
-
     const mfaMethodId = randomUUID();
     const correlationId = randomUUID();
 
     /*
-     * Segunda comprobación dentro de la transacción:
-     * evita continuar si el estado cambió durante el cifrado.
+     * Validación definitiva dentro del motor de desafíos.
+     *
+     * El motor bloquea el desafío, vuelve a validar su estado
+     * y ejecuta el requisito dentro de la transacción.
+     *
+     * consumeOnSuccess=false:
+     * el desafío debe permanecer disponible para verificar TOTP.
      */
-    await this.dependencies.unitOfWork.execute(
-      async (context) => {
+    const completed = await this.dependencies.challengeEngine.execute({
+      challengeToken: input.challengeToken,
+      expectedType: 'MFA_ENROLLMENT',
+      consumeOnSuccess: false,
+
+      requirement: async (lockedChallenge, context) => {
+        if (lockedChallenge.userId !== challenge.userId) {
+          return {
+            satisfied: false,
+            countsAsFailedAttempt: false,
+          };
+        }
 
         const currentUser =
           await this.dependencies.users.findById(
-            input.userId,
+            lockedChallenge.userId,
             context,
           );
 
@@ -115,7 +166,10 @@ export class StartTotpEnrollmentUseCase {
           !currentUser ||
           currentUser.status !== 'MFA_ENROLLMENT_REQUIRED'
         ) {
-          throw new MfaEnrollmentNotAllowedError();
+          return {
+            satisfied: false,
+            countsAsFailedAttempt: false,
+          };
         }
 
         await this.dependencies.mfaMethods.createPending(
@@ -143,14 +197,22 @@ export class StartTotpEnrollmentUseCase {
           },
           context,
         );
+
+        return {
+          satisfied: true,
+          value: {
+            mfaMethodId,
+            email: currentUser.email,
+          },
+        };
       },
-    );
+    });
 
     return {
-      mfaMethodId,
+      mfaMethodId: completed.value.mfaMethodId,
       secret,
       provisioningUri: this.createProvisioningUri(
-        initialUser.email,
+        completed.value.email,
         secret,
       ),
       expiresInSeconds: ENROLLMENT_TTL_SECONDS,
@@ -158,14 +220,60 @@ export class StartTotpEnrollmentUseCase {
   }
 
   /**
-   * Construye la URI estándar otpauth para aplicaciones
-   * autenticadoras compatibles con TOTP.
+   * Consulta preliminar sin bloqueo.
+   *
+   * Esta consulta nunca constituye autorización definitiva.
+   * El CompleteAuthChallengeUseCase vuelve a validar el desafío
+   * bajo bloqueo transaccional.
+   */
+  private async findPreflightChallenge(
+    challengeToken: string,
+  ): Promise<AuthChallengeRecord> {
+    let tokenHash: Buffer;
+
+    try {
+      tokenHash = this.dependencies.tokenHasher.hash(
+        challengeToken,
+      );
+    } catch {
+      throw new InvalidAuthChallengeError('MALFORMED_TOKEN');
+    }
+
+    const challenge =
+      await this.dependencies.authChallenges.findByTokenHash(
+        tokenHash,
+      );
+
+    if (!challenge) {
+      throw new InvalidAuthChallengeError('NOT_FOUND');
+    }
+
+    if (challenge.isConsumed) {
+      throw new InvalidAuthChallengeError('ALREADY_CONSUMED');
+    }
+
+    if (challenge.isExpired) {
+      throw new InvalidAuthChallengeError('EXPIRED');
+    }
+
+    if (challenge.failedAttempts >= challenge.maxAttempts) {
+      throw new InvalidAuthChallengeError('ATTEMPTS_EXCEEDED');
+    }
+
+    if (challenge.challengeType !== 'MFA_ENROLLMENT') {
+      throw new InvalidAuthChallengeError('WRONG_TYPE');
+    }
+
+    return challenge;
+  }
+
+  /**
+   * Construye una URI compatible con aplicaciones autenticadoras.
    */
   private createProvisioningUri(
     email: string,
     secret: string,
   ): string {
-
     const accountLabel = `${MFA_ISSUER}:${email}`;
 
     const parameters = new URLSearchParams({

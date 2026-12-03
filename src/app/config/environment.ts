@@ -12,9 +12,13 @@ export interface AppConfig {
     readonly issuer: string;
     readonly audience: string;
     readonly publicKey: string;
+    readonly privateKey: string;
+    readonly accessTokenTtlSeconds: number;
+    readonly sessionTtlDays: number;
+    readonly refreshTokenTtlDays: number;
   };
 
-    readonly rateLimit: {
+  readonly rateLimit: {
     readonly redisUrl: string;
     readonly trustedProxyIps: readonly string[];
   };
@@ -62,7 +66,7 @@ function readString(
 /**
  * Lee secretos preservando exactamente su contenido.
  *
- * Se utiliza trim() exclusivamente para comprobar
+ * trim() se utiliza exclusivamente para comprobar
  * si el valor está vacío, nunca para modificarlo.
  */
 function readSecret(
@@ -128,14 +132,18 @@ function readBoolean(
   );
 }
 
-
+/**
+ * Valida la dirección HTTPS de OpenBao.
+ */
 function validateOpenBaoAddress(address: string): void {
   let parsed: URL;
 
   try {
     parsed = new URL(address);
   } catch {
-    throw new Error('OPENBAO_ADDRESS no contiene una URL válida.');
+    throw new Error(
+      'OPENBAO_ADDRESS no contiene una URL válida.',
+    );
   }
 
   if (
@@ -152,6 +160,62 @@ function validateOpenBaoAddress(address: string): void {
   }
 }
 
+/**
+ * Valida la configuración criptográfica de JWT.
+ */
+function validateJwtConfig(config: AppConfig): void {
+  const { jwt, nodeEnv } = config;
+
+  if (
+    jwt.issuer.trim().length === 0 ||
+    jwt.audience.trim().length === 0
+  ) {
+    throw new Error(
+      'JWT_ISSUER y JWT_AUDIENCE son obligatorias.',
+    );
+  }
+
+  if (
+    jwt.privateKey.trim().length > 0 &&
+    jwt.publicKey.trim().length === 0
+  ) {
+    throw new Error(
+      'JWT_PUBLIC_KEY es obligatoria cuando JWT_PRIVATE_KEY está configurada.',
+    );
+  }
+
+  if (
+    jwt.privateKey.trim().length > 0 &&
+    jwt.publicKey.trim().length > 0
+  ) {
+    if (
+      jwt.sessionTtlDays <
+      jwt.refreshTokenTtlDays
+    ) {
+      throw new Error(
+        'La sesión no puede expirar antes que el refresh token.',
+      );
+    }
+  }
+
+  if (
+    nodeEnv === 'production' &&
+    jwt.privateKey.trim().length === 0
+  ) {
+    throw new Error(
+      'JWT_PRIVATE_KEY es obligatoria en producción.',
+    );
+  }
+
+  if (
+    nodeEnv === 'production' &&
+    jwt.publicKey.trim().length === 0
+  ) {
+    throw new Error(
+      'JWT_PUBLIC_KEY es obligatoria en producción.',
+    );
+  }
+}
 
 /**
  * Construye y valida la configuración de la aplicación.
@@ -160,15 +224,22 @@ function validateOpenBaoAddress(address: string): void {
  * o aceptar solicitudes HTTP.
  */
 export function loadConfig(): AppConfig {
-  const nodeEnv = readString('NODE_ENV', 'development');
+  const nodeEnv = readString(
+    'NODE_ENV',
+    'development',
+  );
 
-  if (!['development', 'test', 'production'].includes(nodeEnv)) {
+  if (
+    !['development', 'test', 'production'].includes(nodeEnv)
+  ) {
     throw new Error(
       'NODE_ENV debe ser development, test o production.',
     );
   }
 
-  const rateLimitRedisUrl = readSecret('RATE_LIMIT_REDIS_URL');
+  const rateLimitRedisUrl = readSecret(
+    'RATE_LIMIT_REDIS_URL',
+  );
 
   const trustedProxyIps = readString(
     'TRUSTED_PROXY_IPS',
@@ -178,9 +249,10 @@ export function loadConfig(): AppConfig {
     .map((value) => value.trim())
     .filter((value) => value.length > 0);
 
-  
-
-  const openBaoEnabled = readBoolean('OPENBAO_ENABLED', false);
+  const openBaoEnabled = readBoolean(
+    'OPENBAO_ENABLED',
+    false,
+  );
 
   const openBaoAddress = readString(
     'OPENBAO_ADDRESS',
@@ -193,15 +265,29 @@ export function loadConfig(): AppConfig {
   );
 
   const config: AppConfig = {
-    appName: readString('APP_NAME', 'hortigen-auth'),
+    appName: readString(
+      'APP_NAME',
+      'hortigen-auth',
+    ),
 
     nodeEnv: nodeEnv as AppConfig['nodeEnv'],
 
-    host: readString('HOST', '127.0.0.1'),
+    host: readString(
+      'HOST',
+      '127.0.0.1',
+    ),
 
-    port: readInteger('PORT', 3000, 1, 65535),
+    port: readInteger(
+      'PORT',
+      3000,
+      1,
+      65535,
+    ),
 
-    logLevel: readString('LOG_LEVEL', 'info'),
+    logLevel: readString(
+      'LOG_LEVEL',
+      'info',
+    ),
 
     jwt: {
       issuer: readString(
@@ -214,23 +300,53 @@ export function loadConfig(): AppConfig {
         'hortigen-api',
       ),
 
-      publicKey: readSecret('JWT_PUBLIC_KEY')
-        .replace(/\\n/g, '\n'),
+      publicKey: readSecret(
+        'JWT_PUBLIC_KEY',
+      ).replace(/\\n/g, '\n'),
+
+      privateKey: readSecret(
+        'JWT_PRIVATE_KEY',
+      ).replace(/\\n/g, '\n'),
+
+      accessTokenTtlSeconds: readInteger(
+        'JWT_ACCESS_TTL_SECONDS',
+        300,
+        60,
+        900,
+      ),
+
+      sessionTtlDays: readInteger(
+        'AUTH_SESSION_TTL_DAYS',
+        30,
+        1,
+        90,
+      ),
+
+      refreshTokenTtlDays: readInteger(
+        'AUTH_REFRESH_TTL_DAYS',
+        30,
+        1,
+        90,
+      ),
     },
 
-        rateLimit: {
+    rateLimit: {
       redisUrl: rateLimitRedisUrl,
       trustedProxyIps,
     },
 
     openBao: {
       enabled: openBaoEnabled,
+
       address: openBaoAddress.replace(/\/+$/, ''),
+
       tokenFile: readString(
         'OPENBAO_TOKEN_FILE',
         '.secrets/openbao-token',
       ),
+
       keyName: openBaoKeyName,
+
       timeoutMs: readInteger(
         'OPENBAO_TIMEOUT_MS',
         5000,
@@ -240,28 +356,60 @@ export function loadConfig(): AppConfig {
     },
 
     database: {
-      enabled: readBoolean('DATABASE_ENABLED', false),
+      enabled: readBoolean(
+        'DATABASE_ENABLED',
+        false,
+      ),
 
-      server: readString('DB_SERVER', 'localhost'),
+      server: readString(
+        'DB_SERVER',
+        'localhost',
+      ),
 
-      port: readInteger('DB_PORT', 1433, 1, 65535),
+      port: readInteger(
+        'DB_PORT',
+        1433,
+        1,
+        65535,
+      ),
 
-      name: readString('DB_NAME', 'HORTIGEN'),
+      name: readString(
+        'DB_NAME',
+        'HORTIGEN',
+      ),
 
-      user: readString('DB_USER', 'hortigen_app'),
+      user: readString(
+        'DB_USER',
+        'hortigen_app',
+      ),
 
-      password: readSecret('DB_PASSWORD'),
+      password: readSecret(
+        'DB_PASSWORD',
+      ),
 
-      encrypt: readBoolean('DB_ENCRYPT', true),
+      encrypt: readBoolean(
+        'DB_ENCRYPT',
+        true,
+      ),
 
       trustServerCertificate: readBoolean(
         'DB_TRUST_SERVER_CERTIFICATE',
         false,
       ),
 
-      poolMax: readInteger('DB_POOL_MAX', 10, 1, 100),
+      poolMax: readInteger(
+        'DB_POOL_MAX',
+        10,
+        1,
+        100,
+      ),
 
-      poolMin: readInteger('DB_POOL_MIN', 0, 0, 100),
+      poolMin: readInteger(
+        'DB_POOL_MIN',
+        0,
+        0,
+        100,
+      ),
 
       connectionTimeoutMs: readInteger(
         'DB_CONNECTION_TIMEOUT_MS',
@@ -279,7 +427,14 @@ export function loadConfig(): AppConfig {
     },
   };
 
-  if (config.database.poolMin > config.database.poolMax) {
+  // Validaciones JWT y sesiones.
+  validateJwtConfig(config);
+
+  // Validaciones de base de datos.
+  if (
+    config.database.poolMin >
+    config.database.poolMax
+  ) {
     throw new Error(
       'DB_POOL_MIN no puede ser mayor que DB_POOL_MAX.',
     );
@@ -294,31 +449,42 @@ export function loadConfig(): AppConfig {
     );
   }
 
+  // Validaciones OpenBao.
   if (config.openBao.enabled) {
-    validateOpenBaoAddress(config.openBao.address);
+    validateOpenBaoAddress(
+      config.openBao.address,
+    );
 
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(config.openBao.keyName)) {
+    if (
+      !/^[A-Za-z0-9_-]{1,128}$/.test(
+        config.openBao.keyName,
+      )
+    ) {
       throw new Error(
         'OPENBAO_KEY_NAME contiene caracteres no permitidos.',
       );
     }
 
-    if (config.openBao.tokenFile.trim().length === 0) {
+    if (
+      config.openBao.tokenFile.trim().length === 0
+    ) {
       throw new Error(
         'OPENBAO_TOKEN_FILE es obligatorio cuando OpenBao está habilitado.',
       );
     }
   }
 
+  // Validación Redis para producción.
   if (
-  config.nodeEnv === 'production' &&
-  config.rateLimit.redisUrl.trim().length === 0
-) {
-  throw new Error(
-    'RATE_LIMIT_REDIS_URL es obligatoria en producción para compartir los límites de solicitudes.',
-  );
-}
+    config.nodeEnv === 'production' &&
+    config.rateLimit.redisUrl.trim().length === 0
+  ) {
+    throw new Error(
+      'RATE_LIMIT_REDIS_URL es obligatoria en producción para compartir los límites de solicitudes.',
+    );
+  }
 
+  // Validaciones adicionales de producción.
   if (config.nodeEnv === 'production') {
     if (!config.database.enabled) {
       throw new Error(
@@ -326,13 +492,9 @@ export function loadConfig(): AppConfig {
       );
     }
 
-    if (config.jwt.publicKey.trim().length === 0) {
-      throw new Error(
-        'JWT_PUBLIC_KEY es obligatoria en producción.',
-      );
-    }
-
-    if (config.database.trustServerCertificate) {
+    if (
+      config.database.trustServerCertificate
+    ) {
       throw new Error(
         'DB_TRUST_SERVER_CERTIFICATE no puede estar habilitado en producción.',
       );

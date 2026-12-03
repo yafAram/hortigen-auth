@@ -1,17 +1,29 @@
 
 import { randomBytes } from 'node:crypto';
 
-import type { SqlServerConnection } from '../../shared/infrastructure/database/sql-server-connection.js';
+import type {
+  SqlServerConnection,
+} from '../../shared/infrastructure/database/sql-server-connection.js';
 
-import type { AppConfig } from '../config/environment.js';
+import type {
+  AppConfig,
+} from '../config/environment.js';
 
-import { createIdentityPersistence } from './create-identity-persistence.js';
+import {
+  createIdentityPersistence,
+} from './create-identity-persistence.js';
 
-import { NodeTotpService } from '../../modules/identity/infrastructure/cryptography/node-totp.service.js';
+import {
+  NodeTotpService,
+} from '../../modules/identity/infrastructure/cryptography/node-totp.service.js';
 
-import { StartTotpEnrollmentUseCase } from '../../modules/identity/application/use-cases/start-totp-enrollment.use-case.js';
+import {
+  StartTotpEnrollmentUseCase,
+} from '../../modules/identity/application/use-cases/start-totp-enrollment.use-case.js';
 
-import { VerifyTotpEnrollmentUseCase } from '../../modules/identity/application/use-cases/verify-totp-enrollment.use-case.js';
+import {
+  VerifyTotpEnrollmentUseCase,
+} from '../../modules/identity/application/use-cases/verify-totp-enrollment.use-case.js';
 
 import type {
   MfaSecretProtectorPort,
@@ -21,46 +33,52 @@ import {
   OpenBaoTransitSecretProtector,
 } from '../../modules/identity/infrastructure/cryptography/openbao-transit-secret-protector.js';
 
-import { Argon2PasswordHasher } from '../../modules/identity/infrastructure/cryptography/argon2-password-hasher.js';
+import {
+  Argon2PasswordHasher,
+} from '../../modules/identity/infrastructure/cryptography/argon2-password-hasher.js';
 
-import { CreateUserUseCase } from '../../modules/identity/application/use-cases/create-user.use-case.js';
+import {
+  CreateUserUseCase,
+} from '../../modules/identity/application/use-cases/create-user.use-case.js';
 
-import { LoginUseCase } from '../../modules/identity/application/use-cases/login.use-case.js';
+import {
+  LoginUseCase,
+} from '../../modules/identity/application/use-cases/login.use-case.js';
 
-import { CompleteAuthChallengeUseCase } from '../../modules/identity/application/use-cases/complete-auth-challenge.use-case.js';
+import {
+  CompleteAuthChallengeUseCase,
+} from '../../modules/identity/application/use-cases/complete-auth-challenge.use-case.js';
 
-import { ChangePasswordUseCase } from '../../modules/identity/application/use-cases/change-password.use-case.js';
+import {
+  ChangePasswordUseCase,
+} from '../../modules/identity/application/use-cases/change-password.use-case.js';
 
-import { OpaqueTokenService } from '../../shared/infrastructure/cryptography/opaque-token.service.js';
+import {
+  OpaqueTokenService,
+} from '../../shared/infrastructure/cryptography/opaque-token.service.js';
 
-import { Sha256TokenHasher } from '../../shared/infrastructure/cryptography/sha256-token-hasher.js';
+import {
+  Sha256TokenHasher,
+} from '../../shared/infrastructure/cryptography/sha256-token-hasher.js';
 
 /**
  * Dependencias HTTP disponibles para Identity.
- *
- * Las rutas HTTP reciben casos de uso, nunca repositorios
- * SQL ni implementaciones concretas de infraestructura.
  */
 export interface IdentityHttpDependencies {
   readonly createUser: CreateUserUseCase;
-
   readonly login: LoginUseCase;
-
   readonly changePassword: ChangePasswordUseCase;
 
   readonly verifyTotpEnrollment: VerifyTotpEnrollmentUseCase | null;
-
   readonly mfaSecretProtector: MfaSecretProtectorPort | null;
-
   readonly startTotpEnrollment: StartTotpEnrollmentUseCase | null;
 }
 
 /**
- * Construye los casos de uso y adaptadores del módulo Identity.
+ * Composition Root del módulo Identity.
  *
- * Este archivo es el composition root de Identity:
- * aquí se conectan los puertos de aplicación con sus
- * implementaciones concretas.
+ * Aquí se conectan los puertos de aplicación
+ * con los adaptadores concretos de infraestructura.
  */
 export async function createIdentityHttpDependencies(
   database: SqlServerConnection,
@@ -69,20 +87,16 @@ export async function createIdentityHttpDependencies(
   const persistence = createIdentityPersistence(database);
 
   /*
-   * Se comparte la misma implementación de Argon2id
-   * entre creación de usuarios y autenticación.
+   * Servicios compartidos.
    */
   const passwordHasher = new Argon2PasswordHasher();
+  const tokenGenerator = new OpaqueTokenService();
+  const tokenHasher = new Sha256TokenHasher();
+  const totpService = new NodeTotpService();
 
   /*
    * Hash ficticio para reducir diferencias temporales
    * cuando el usuario no existe o no tiene credenciales.
-   *
-   * Se genera aleatoriamente una sola vez al iniciar
-   * el proceso. No se almacena la contraseña original.
-   *
-   * No necesita una variable de entorno ni un secreto
-   * persistente.
    */
   const dummyPassword = randomBytes(32).toString('base64url');
 
@@ -104,7 +118,7 @@ export async function createIdentityHttpDependencies(
       : null;
 
   /*
-   * Caso de uso: creación de usuarios.
+   * Creación de usuarios.
    */
   const createUser = new CreateUserUseCase({
     users: persistence.users,
@@ -116,45 +130,29 @@ export async function createIdentityHttpDependencies(
   });
 
   /*
-   * Caso de uso: autenticación inicial.
+   * Autenticación inicial.
    *
-   * La autenticación inicial no emite JWT.
-   * Emite un desafío temporal que debe completarse
-   * mediante el siguiente paso de autenticación.
+   * No emite JWT.
+   * Emite un desafío temporal.
    */
   const login = new LoginUseCase({
     users: persistence.users,
-
     credentials: persistence.credentials,
-
     passwordHasher,
-
     loginAttempts: persistence.loginAttempts,
-
     authChallenges: persistence.authChallenges,
-
-    tokenGenerator: new OpaqueTokenService(),
-
-    tokenHasher: new Sha256TokenHasher(),
-
+    tokenGenerator,
+    tokenHasher,
     unitOfWork: persistence.unitOfWork,
-
     audit: persistence.audit,
-
     dummyPasswordHash,
-
     maxFailedAttempts: 5,
-
     lockoutMinutes: 15,
   });
 
   /*
-   * Motor de desafíos: validación, consumo único, expiración
-   * y control de intentos. Lo reutilizan los casos de uso que
-   * completan un requisito de autenticación.
+   * Motor central de desafíos.
    */
-  const tokenHasher = new Sha256TokenHasher();
-
   const challengeEngine = new CompleteAuthChallengeUseCase({
     authChallenges: persistence.authChallenges,
     tokenHasher,
@@ -163,10 +161,7 @@ export async function createIdentityHttpDependencies(
   });
 
   /*
-   * Caso de uso: cambio obligatorio de contraseña.
-   *
-   * No emite JWT. Devuelve el siguiente desafío
-   * (MFA_ENROLLMENT o LOGIN_MFA).
+   * Cambio obligatorio de contraseña.
    */
   const changePassword = new ChangePasswordUseCase({
     challengeEngine,
@@ -175,36 +170,46 @@ export async function createIdentityHttpDependencies(
     passwordHasher,
     sessionRevocation: persistence.sessionRevocation,
     authChallenges: persistence.authChallenges,
-    tokenGenerator: new OpaqueTokenService(),
+    tokenGenerator,
     tokenHasher,
     audit: persistence.audit,
   });
 
   /*
-   * Caso de uso: confirmación de inscripción TOTP.
+   * Inscripción TOTP.
+   *
+   * Ambos casos de uso comparten:
+   * - El repositorio de desafíos.
+   * - El hash de tokens.
+   * - El motor de desafíos.
+   * - El servicio TOTP.
+   * - El protector criptográfico.
    */
   const verifyTotpEnrollment =
     mfaSecretProtector
       ? new VerifyTotpEnrollmentUseCase({
           mfaMethods: persistence.mfaMethods,
+          authChallenges: persistence.authChallenges,
           secretProtector: mfaSecretProtector,
-          totpService: new NodeTotpService(),
+          totpService,
           userStatus: persistence.userStatus,
+          tokenHasher,
+          challengeEngine,
           unitOfWork: persistence.unitOfWork,
           audit: persistence.audit,
         })
       : null;
 
-  /*
-   * Caso de uso: inicio de inscripción TOTP.
-   */
   const startTotpEnrollment =
     mfaSecretProtector
       ? new StartTotpEnrollmentUseCase({
           users: persistence.users,
           mfaMethods: persistence.mfaMethods,
+          authChallenges: persistence.authChallenges,
           secretProtector: mfaSecretProtector,
-          totpService: new NodeTotpService(),
+          totpService,
+          tokenHasher,
+          challengeEngine,
           unitOfWork: persistence.unitOfWork,
           audit: persistence.audit,
         })
@@ -212,15 +217,10 @@ export async function createIdentityHttpDependencies(
 
   return {
     createUser,
-
     login,
-
     changePassword,
-
     verifyTotpEnrollment,
-
     mfaSecretProtector,
-
     startTotpEnrollment,
   };
 }
