@@ -9,6 +9,9 @@ import type { LoginAttemptRepositoryPort } from '../../modules/identity/applicat
 import type { AuthChallengeRepositoryPort } from '../../modules/identity/application/ports/auth-challenge.repository.port.js';
 import type { SessionRevocationRepositoryPort } from '../../modules/identity/application/ports/session-revocation.repository.port.js';
 
+import type {UserAuthorizationRepositoryPort,} from '../../modules/identity/application/ports/user-authorization.repository.port.js';
+
+import {SqlServerUserAuthorizationRepository,} from '../../modules/identity/infrastructure/persistence/sql-server-user-authorization.repository.js';
 
 import type {RefreshTokenRepositoryPort,} from '../../modules/identity/application/ports/refresh-token.repository.port.js';
 
@@ -55,6 +58,7 @@ export interface IdentityPersistenceDependencies {
   readonly sessionRevocation: SessionRevocationRepositoryPort;
   readonly sessions: UserSessionRepositoryPort;
   readonly refreshTokens: RefreshTokenRepositoryPort;
+  readonly authorization: UserAuthorizationRepositoryPort;
 }
 
 /**
@@ -98,5 +102,8 @@ export function createIdentityPersistence(
       sessions: new SqlServerUserSessionRepository(database),
     refreshTokens:
       new SqlServerRefreshTokenRepository(),
+    
+    authorization:
+  new SqlServerUserAuthorizationRepository(database),
     };
 }
