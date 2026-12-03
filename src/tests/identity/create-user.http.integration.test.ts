@@ -163,6 +163,7 @@ const identity: IdentityHttpDependencies = {
   mfaSecretProtector: null,
   startTotpEnrollment: null,
   verifyTotpEnrollment: null,
+  completeLoginMfa: null,
 };
 
     app = await createApp({

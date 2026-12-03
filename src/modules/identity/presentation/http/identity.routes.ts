@@ -57,6 +57,11 @@ interface VerifyTotpEnrollmentBody {
   code: string;
 }
 
+interface CompleteLoginMfaBody {
+  challengeToken: string;
+  code: string;
+}
+
 /**
  * Registra las rutas HTTP del módulo Identity.
  *
@@ -259,6 +264,183 @@ export async function registerIdentityRoutes(
       }
     },
   );
+
+
+
+/*
+ * POST /api/v1/identity/mfa/totp/login/verify
+ *
+ * Cliente web:
+ * - Verifica el segundo factor.
+ * - Emite el JWT de acceso.
+ * - Entrega el refresh token exclusivamente en cookie HttpOnly.
+ */
+app.post<{ Body: CompleteLoginMfaBody }>(
+  '/mfa/totp/login/verify',
+  {
+    config: {
+      rateLimit: {
+        max: 5,
+        timeWindow: '1 minute',
+      },
+    },
+
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['challengeToken', 'code'],
+        properties: {
+          challengeToken: {
+            type: 'string',
+            minLength: 43,
+            maxLength: 43,
+            pattern: '^[A-Za-z0-9_-]{43}$',
+          },
+          code: {
+            type: 'string',
+            minLength: 6,
+            maxLength: 6,
+            pattern: '^\\d{6}$',
+          },
+        },
+      },
+    },
+  },
+  async (
+    request: FastifyRequest<{ Body: CompleteLoginMfaBody }>,
+    reply,
+  ) => {
+    if (!dependencies.completeLoginMfa) {
+      throw HttpError.serviceUnavailable();
+    }
+
+    try {
+      const result =
+        await dependencies.completeLoginMfa.execute({
+          challengeToken: request.body.challengeToken,
+          code: request.body.code,
+        });
+
+      const maxAge = Math.max(
+        0,
+        Math.floor(
+          (
+            result.refreshTokenExpiresAtUtc.getTime() -
+            Date.now()
+          ) / 1000,
+        ),
+      );
+
+      reply.header(
+        'Set-Cookie',
+        [
+          `hortigen_refresh=${result.refreshToken}`,
+          'Path=/api/v1/identity/session/refresh',
+          'HttpOnly',
+          'Secure',
+          'SameSite=Strict',
+          `Max-Age=${maxAge}`,
+          `Expires=${result.refreshTokenExpiresAtUtc.toUTCString()}`,
+        ].join('; '),
+      );
+
+      reply.header('Cache-Control', 'no-store');
+
+      return reply.code(200).send({
+        success: true,
+        data: {
+          userId: result.userId,
+          sessionId: result.sessionId,
+          accessToken: result.accessToken,
+          accessTokenExpiresAtUtc:
+            result.accessTokenExpiresAtUtc,
+          refreshTokenExpiresAtUtc:
+            result.refreshTokenExpiresAtUtc,
+        },
+      });
+    } catch (error) {
+      if (error instanceof InvalidAuthChallengeError) {
+        throw HttpError.invalidChallenge();
+      }
+
+      throw error;
+    }
+  },
+);
+
+/*
+ * POST /api/v1/identity/mfa/totp/login/verify/mobile
+ *
+ * Cliente móvil:
+ * - Verifica el segundo factor.
+ * - Devuelve el JWT de acceso y el refresh token.
+ * - El cliente debe guardar el refresh token en el almacén seguro.
+ */
+app.post<{ Body: CompleteLoginMfaBody }>(
+  '/mfa/totp/login/verify/mobile',
+  {
+    config: {
+      rateLimit: {
+        max: 5,
+        timeWindow: '1 minute',
+      },
+    },
+
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['challengeToken', 'code'],
+        properties: {
+          challengeToken: {
+            type: 'string',
+            minLength: 43,
+            maxLength: 43,
+            pattern: '^[A-Za-z0-9_-]{43}$',
+          },
+          code: {
+            type: 'string',
+            minLength: 6,
+            maxLength: 6,
+            pattern: '^\\d{6}$',
+          },
+        },
+      },
+    },
+  },
+  async (
+    request: FastifyRequest<{ Body: CompleteLoginMfaBody }>,
+    reply,
+  ) => {
+    if (!dependencies.completeLoginMfa) {
+      throw HttpError.serviceUnavailable();
+    }
+
+    try {
+      const result =
+        await dependencies.completeLoginMfa.execute({
+          challengeToken: request.body.challengeToken,
+          code: request.body.code,
+        });
+
+      reply.header('Cache-Control', 'no-store');
+
+      return reply.code(200).send({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      if (error instanceof InvalidAuthChallengeError) {
+        throw HttpError.invalidChallenge();
+      }
+
+      throw error;
+    }
+  },
+);
+
+
 
   /*
    * POST /api/v1/identity/mfa/totp/enrollment/verify

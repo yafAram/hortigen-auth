@@ -109,13 +109,16 @@ export class CompleteLoginMfaUseCase {
       throw new Error('La duración de la sesión no es válida.');
     }
 
-    if (
-      !Number.isInteger(dependencies.refreshTokenTtlDays) ||
-      dependencies.refreshTokenTtlDays < dependencies.sessionTtlDays ||
-      dependencies.refreshTokenTtlDays > 730
-    ) {
-      throw new Error('La duración del refresh token no es válida.');
-    }
+   if (
+  !Number.isInteger(dependencies.refreshTokenTtlDays) ||
+  dependencies.refreshTokenTtlDays < 1 ||
+  dependencies.refreshTokenTtlDays > dependencies.sessionTtlDays ||
+  dependencies.refreshTokenTtlDays > 90
+) {
+  throw new Error(
+    'La duración del refresh token debe ser positiva y no superar la duración de la sesión.',
+  );
+}
   }
 
   public async execute(

@@ -10,6 +10,14 @@ import type {
 } from '../config/environment.js';
 
 import {
+  CompleteLoginMfaUseCase,
+} from '../../modules/identity/application/use-cases/complete-login-mfa.use-case.js';
+
+import {
+  Rs256JwtTokenIssuer,
+} from '../../shared/infrastructure/cryptography/rs256-jwt-token-issuer.js';
+
+import {
   createIdentityPersistence,
 } from './create-identity-persistence.js';
 
@@ -72,6 +80,7 @@ export interface IdentityHttpDependencies {
   readonly verifyTotpEnrollment: VerifyTotpEnrollmentUseCase | null;
   readonly mfaSecretProtector: MfaSecretProtectorPort | null;
   readonly startTotpEnrollment: StartTotpEnrollmentUseCase | null;
+  readonly completeLoginMfa: CompleteLoginMfaUseCase | null;
 }
 
 /**
@@ -200,6 +209,51 @@ export async function createIdentityHttpDependencies(
         })
       : null;
 
+  /*
+ * Emisor JWT RS256.
+ *
+ * Solo se habilita el inicio de sesión completo cuando
+ * OpenBao y la clave privada JWT están disponibles.
+ */
+const accessTokenIssuer =
+  mfaSecretProtector &&
+  config.jwt.privateKey.trim().length > 0
+    ? await Rs256JwtTokenIssuer.create({
+        issuer: config.jwt.issuer,
+        audience: config.jwt.audience,
+        privateKey: config.jwt.privateKey,
+        accessTokenTtlSeconds:
+          config.jwt.accessTokenTtlSeconds,
+      })
+    : null;
+
+/*
+ * Finalización del login mediante TOTP.
+ *
+ * Todos los adaptadores se inyectan mediante sus puertos.
+ */
+const completeLoginMfa =
+  mfaSecretProtector && accessTokenIssuer
+    ? new CompleteLoginMfaUseCase({
+        authChallenges: persistence.authChallenges,
+        mfaMethods: persistence.mfaMethods,
+        secretProtector: mfaSecretProtector,
+        totpService,
+        users: persistence.users,
+        sessions: persistence.sessions,
+        refreshTokens: persistence.refreshTokens,
+        authorization: persistence.authorization,
+        tokenGenerator,
+        tokenHasher,
+        accessTokenIssuer,
+        challengeEngine,
+        audit: persistence.audit,
+        sessionTtlDays: config.jwt.sessionTtlDays,
+        refreshTokenTtlDays:
+          config.jwt.refreshTokenTtlDays,
+      })
+    : null;
+
   const startTotpEnrollment =
     mfaSecretProtector
       ? new StartTotpEnrollmentUseCase({
@@ -222,5 +276,7 @@ export async function createIdentityHttpDependencies(
     verifyTotpEnrollment,
     mfaSecretProtector,
     startTotpEnrollment,
+    completeLoginMfa,
+    
   };
 }
