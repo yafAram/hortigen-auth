@@ -60,7 +60,7 @@ const fakeCreateUser = {
 } as unknown as CreateUserUseCase;
 
 async function createToken(
-  permissions: readonly string[] = ['users.read'],
+  permissions: readonly string[] = ['users.create'],
   subject: string = ACTOR_ID,
 ): Promise<string> {
   return new SignJWT({
@@ -68,9 +68,12 @@ async function createToken(
     roles: ['admin'],
     permissions: [...permissions],
   })
-    .setProtectedHeader({ alg: 'RS256', kid: 'test-key' })
-    .setIssuer('hortigen-auth')
-    .setAudience('hortigen-api')
+    .setProtectedHeader({
+      alg: 'RS256',
+      kid: 'test-key',
+    })
+    .setIssuer(ISSUER)
+    .setAudience(AUDIENCE)
     .setSubject(subject)
     .setJti(randomUUID())
     .setIssuedAt()
@@ -164,6 +167,8 @@ const identity: IdentityHttpDependencies = {
   startTotpEnrollment: null,
   verifyTotpEnrollment: null,
   completeLoginMfa: null,
+  refreshSession: null,
+webAllowedOrigins: [],
   sessions: {
   create: async () => undefined,
 

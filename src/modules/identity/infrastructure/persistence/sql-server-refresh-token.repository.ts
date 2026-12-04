@@ -8,10 +8,37 @@ import type {
   RefreshTokenRotationResult,
 } from '../../application/ports/refresh-token.repository.port.js';
 
-import type { TransactionContext } from '../../../../shared/application/ports/transaction-context.port.js';
+import type {
+  TransactionContext,
+} from '../../../../shared/application/ports/transaction-context.port.js';
 
-import { SqlServerTransactionContext } from '../../../../shared/infrastructure/database/sql-server-transaction-context.js';
+import {
+  SqlServerTransactionContext,
+} from '../../../../shared/infrastructure/database/sql-server-transaction-context.js';
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+interface RotationRow {
+  readonly Status: string;
+  readonly UserId?: string;
+  readonly SessionId?: string;
+  readonly FamilyId?: string;
+  readonly SessionExpiresAtUtc?: Date;
+  readonly RefreshTokenExpiresAtUtc?: Date;
+}
+
+/**
+ * Adaptador de persistencia de refresh tokens para SQL Server.
+ *
+ * Responsabilidades:
+ * - Guardar hashes de refresh tokens.
+ * - Rotar tokens dentro de una transacción.
+ * - Detectar reutilización de tokens consumidos.
+ * - Revocar la familia y sesión ante una reutilización.
+ *
+ * No genera tokens ni emite JWT.
+ */
 export class SqlServerRefreshTokenRepository
   implements RefreshTokenRepositoryPort {
 
@@ -19,17 +46,37 @@ export class SqlServerRefreshTokenRepository
     input: CreateRefreshTokenInput,
     context: TransactionContext,
   ): Promise<void> {
-    this.validateInput(input);
-    const transaction = this.getTransaction(context);
+    this.validateCreateInput(input);
 
+    const transaction = this.getTransaction(context);
     const request = new sql.Request(transaction);
 
     request
-      .input('refreshTokenId', sql.UniqueIdentifier, input.refreshTokenId)
-      .input('sessionId', sql.UniqueIdentifier, input.sessionId)
-      .input('familyId', sql.UniqueIdentifier, input.familyId)
-      .input('tokenHash', sql.Binary, input.tokenHash)
-      .input('expiresAtUtc', sql.DateTime2(3), input.expiresAtUtc);
+      .input(
+        'refreshTokenId',
+        sql.UniqueIdentifier,
+        input.refreshTokenId,
+      )
+      .input(
+        'sessionId',
+        sql.UniqueIdentifier,
+        input.sessionId,
+      )
+      .input(
+        'familyId',
+        sql.UniqueIdentifier,
+        input.familyId,
+      )
+      .input(
+        'tokenHash',
+        sql.Binary,
+        input.tokenHash,
+      )
+      .input(
+        'expiresAtUtc',
+        sql.DateTime2(3),
+        input.expiresAtUtc,
+      );
 
     await request.query(`
       INSERT INTO [identity].[RefreshTokens] (
@@ -55,11 +102,11 @@ export class SqlServerRefreshTokenRepository
     input: RotateRefreshTokenInput,
     context: TransactionContext,
   ): Promise<RefreshTokenRotationResult> {
-    const transaction = this.getTransaction(context);
-
     this.validateHash(input.currentTokenHash);
-    this.validateInput(input.replacement);
 
+    this.validateReplacement(input.replacement);
+
+    const transaction = this.getTransaction(context);
     const request = new sql.Request(transaction);
 
     request
@@ -74,16 +121,6 @@ export class SqlServerRefreshTokenRepository
         input.replacement.refreshTokenId,
       )
       .input(
-        'replacementSessionId',
-        sql.UniqueIdentifier,
-        input.replacement.sessionId,
-      )
-      .input(
-        'replacementFamilyId',
-        sql.UniqueIdentifier,
-        input.replacement.familyId,
-      )
-      .input(
         'replacementHash',
         sql.Binary,
         input.replacement.tokenHash,
@@ -94,35 +131,36 @@ export class SqlServerRefreshTokenRepository
         input.replacement.expiresAtUtc,
       );
 
-    const result = await request.query<{
-      Status: string;
-    }>(`
+    const result = await request.query<RotationRow>(`
       SET NOCOUNT ON;
 
       DECLARE
         @RefreshTokenId uniqueidentifier,
         @SessionId uniqueidentifier,
         @FamilyId uniqueidentifier,
+        @UserId uniqueidentifier,
         @ConsumedAtUtc datetime2(3),
         @RevokedAtUtc datetime2(3),
         @ExpiresAtUtc datetime2(3),
+        @SessionExpiresAtUtc datetime2(3),
         @SessionActive bit,
+        @NewRefreshExpiresAtUtc datetime2(3),
         @Now datetime2(3) = SYSUTCDATETIME();
 
       /*
-       * Serializa los intentos concurrentes de rotación
-       * del mismo refresh token.
+       * Bloquea el refresh token para serializar
+       * las solicitudes concurrentes de rotación.
        */
       SELECT
-        @RefreshTokenId = [RefreshTokenId],
-        @SessionId = [SessionId],
-        @FamilyId = [FamilyId],
-        @ConsumedAtUtc = [ConsumedAtUtc],
-        @RevokedAtUtc = [RevokedAtUtc],
-        @ExpiresAtUtc = [ExpiresAtUtc]
-      FROM [identity].[RefreshTokens]
+        @RefreshTokenId = rt.[RefreshTokenId],
+        @SessionId = rt.[SessionId],
+        @FamilyId = rt.[FamilyId],
+        @ConsumedAtUtc = rt.[ConsumedAtUtc],
+        @RevokedAtUtc = rt.[RevokedAtUtc],
+        @ExpiresAtUtc = rt.[ExpiresAtUtc]
+      FROM [identity].[RefreshTokens] AS rt
         WITH (UPDLOCK, HOLDLOCK)
-      WHERE [TokenHash] = @currentTokenHash;
+      WHERE rt.[TokenHash] = @currentTokenHash;
 
       IF @RefreshTokenId IS NULL
       BEGIN
@@ -131,8 +169,10 @@ export class SqlServerRefreshTokenRepository
       END;
 
       /*
-       * Un token previamente consumido representa
-       * un posible intento de reutilización.
+       * Un token consumido que vuelve a presentarse
+       * indica una posible reutilización.
+       *
+       * Se revoca toda la familia y su sesión.
        */
       IF @ConsumedAtUtc IS NOT NULL
       BEGIN
@@ -148,32 +188,41 @@ export class SqlServerRefreshTokenRepository
         WHERE [SessionId] = @SessionId
           AND [RevokedAtUtc] IS NULL;
 
-        SELECT 'REUSE_DETECTED' AS [Status];
+        SELECT
+          'REUSE_DETECTED' AS [Status],
+          s.[UserId],
+          s.[SessionId],
+          @FamilyId AS [FamilyId]
+        FROM [identity].[UserSessions] AS s
+        WHERE s.[SessionId] = @SessionId;
+
         RETURN;
       END;
 
-      IF @RevokedAtUtc IS NOT NULL OR @ExpiresAtUtc <= @Now
+      IF
+        @RevokedAtUtc IS NOT NULL
+        OR @ExpiresAtUtc <= @Now
       BEGIN
         SELECT 'INVALID' AS [Status];
         RETURN;
       END;
 
       /*
-       * Comprueba la sesión vinculada.
-       * Se mantiene el orden de bloqueo:
-       * RefreshTokens -> UserSessions.
+       * Bloquea y valida la sesión asociada.
        */
       SELECT
+        @UserId = s.[UserId],
+        @SessionExpiresAtUtc = s.[ExpiresAtUtc],
         @SessionActive =
           CASE
-            WHEN [RevokedAtUtc] IS NULL
-             AND [ExpiresAtUtc] > @Now
+            WHEN s.[RevokedAtUtc] IS NULL
+             AND s.[ExpiresAtUtc] > @Now
             THEN 1
             ELSE 0
           END
-      FROM [identity].[UserSessions]
+      FROM [identity].[UserSessions] AS s
         WITH (UPDLOCK, HOLDLOCK)
-      WHERE [SessionId] = @SessionId;
+      WHERE s.[SessionId] = @SessionId;
 
       IF ISNULL(@SessionActive, 0) = 0
       BEGIN
@@ -182,8 +231,25 @@ export class SqlServerRefreshTokenRepository
       END;
 
       /*
-       * La nueva fila se crea antes de actualizar
-       * la referencia ReplacedByRefreshTokenId.
+       * La expiración del nuevo refresh token nunca
+       * puede superar la expiración de la sesión.
+       */
+      SET @NewRefreshExpiresAtUtc =
+        CASE
+          WHEN @replacementExpiresAtUtc < @SessionExpiresAtUtc
+            THEN @replacementExpiresAtUtc
+          ELSE @SessionExpiresAtUtc
+        END;
+
+      IF @NewRefreshExpiresAtUtc <= @Now
+      BEGIN
+        SELECT 'INVALID' AS [Status];
+        RETURN;
+      END;
+
+      /*
+       * Inserta el nuevo token dentro de la misma
+       * transacción antes de consumir el anterior.
        */
       INSERT INTO [identity].[RefreshTokens] (
         [RefreshTokenId],
@@ -199,7 +265,7 @@ export class SqlServerRefreshTokenRepository
         @FamilyId,
         @replacementHash,
         @Now,
-        @replacementExpiresAtUtc
+        @NewRefreshExpiresAtUtc
       );
 
       UPDATE [identity].[RefreshTokens]
@@ -212,20 +278,71 @@ export class SqlServerRefreshTokenRepository
 
       IF @@ROWCOUNT <> 1
       BEGIN
-        THROW 51001, 'No fue posible completar la rotación.', 1;
+        THROW 51001,
+          'No fue posible completar la rotación del refresh token.',
+          1;
       END;
 
-      SELECT 'ROTATED' AS [Status];
+      SELECT
+        'ROTATED' AS [Status],
+        @UserId AS [UserId],
+        @SessionId AS [SessionId],
+        @FamilyId AS [FamilyId],
+        @SessionExpiresAtUtc AS [SessionExpiresAtUtc],
+        @NewRefreshExpiresAtUtc AS [RefreshTokenExpiresAtUtc];
     `);
 
-    const status = result.recordset[0]?.Status;
+    const row = result.recordset[0];
+
+    if (!row) {
+      throw new Error(
+        'SQL Server no devolvió el resultado de la rotación.',
+      );
+    }
+
+    if (row.Status === 'INVALID') {
+      return { status: 'INVALID' };
+    }
+
+    if (row.Status === 'REUSE_DETECTED') {
+      if (
+        !row.UserId ||
+        !row.SessionId ||
+        !row.FamilyId
+      ) {
+        throw new Error(
+          'SQL Server devolvió datos incompletos al detectar reutilización.',
+        );
+      }
+
+      return {
+        status: 'REUSE_DETECTED',
+        userId: row.UserId,
+        sessionId: row.SessionId,
+        familyId: row.FamilyId,
+      };
+    }
 
     if (
-      status === 'ROTATED' ||
-      status === 'INVALID' ||
-      status === 'REUSE_DETECTED'
+      row.Status === 'ROTATED' &&
+      row.UserId &&
+      row.SessionId &&
+      row.FamilyId &&
+      row.SessionExpiresAtUtc &&
+      row.RefreshTokenExpiresAtUtc
     ) {
-      return { status };
+      return {
+        status: 'ROTATED',
+        userId: row.UserId,
+        sessionId: row.SessionId,
+        familyId: row.FamilyId,
+        sessionExpiresAtUtc: new Date(
+          row.SessionExpiresAtUtc,
+        ),
+        refreshTokenExpiresAtUtc: new Date(
+          row.RefreshTokenExpiresAtUtc,
+        ),
+      };
     }
 
     throw new Error(
@@ -245,16 +362,16 @@ export class SqlServerRefreshTokenRepository
     return context.transaction;
   }
 
-  private validateInput(
+  private validateCreateInput(
     input: CreateRefreshTokenInput,
   ): void {
     if (
-      !input.refreshTokenId ||
-      !input.sessionId ||
-      !input.familyId
+      !UUID_PATTERN.test(input.refreshTokenId) ||
+      !UUID_PATTERN.test(input.sessionId) ||
+      !UUID_PATTERN.test(input.familyId)
     ) {
       throw new Error(
-        'Los identificadores del refresh token son obligatorios.',
+        'Los identificadores del refresh token no son válidos.',
       );
     }
 
@@ -266,6 +383,27 @@ export class SqlServerRefreshTokenRepository
     ) {
       throw new Error(
         'La expiración del refresh token debe ser futura.',
+      );
+    }
+  }
+
+  private validateReplacement(
+    input: RotateRefreshTokenInput['replacement'],
+  ): void {
+    if (!UUID_PATTERN.test(input.refreshTokenId)) {
+      throw new Error(
+        'El identificador del nuevo refresh token no es válido.',
+      );
+    }
+
+    this.validateHash(input.tokenHash);
+
+    if (
+      !Number.isFinite(input.expiresAtUtc.getTime()) ||
+      input.expiresAtUtc.getTime() <= Date.now()
+    ) {
+      throw new Error(
+        'La expiración del nuevo refresh token debe ser futura.',
       );
     }
   }

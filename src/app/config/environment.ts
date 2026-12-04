@@ -9,6 +9,7 @@ export interface AppConfig {
   readonly host: string;
   readonly port: number;
   readonly logLevel: string;
+  readonly webAllowedOrigins?: readonly string[];
 
   readonly jwt: {
     readonly issuer: string;
@@ -300,6 +301,14 @@ export function loadConfig(): AppConfig {
     false,
   );
 
+  const webAllowedOrigins = readString(
+  'WEB_ALLOWED_ORIGINS',
+  '',
+)
+  .split(',')
+  .map((value) => value.trim())
+  .filter((value) => value.length > 0);
+
   const openBaoAddress = readString(
     'OPENBAO_ADDRESS',
     'https://localhost:8200',
@@ -315,6 +324,7 @@ export function loadConfig(): AppConfig {
       'APP_NAME',
       'hortigen-auth',
     ),
+    webAllowedOrigins,
 
     nodeEnv: nodeEnv as AppConfig['nodeEnv'],
 
@@ -474,6 +484,7 @@ export function loadConfig(): AppConfig {
         1000,
         120000,
       ),
+      
     },
   };
 

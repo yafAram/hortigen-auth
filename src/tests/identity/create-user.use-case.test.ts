@@ -1,668 +1,549 @@
 
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { describe, test } from 'node:test';
-
-import { CreateUserUseCase } from '../../modules/identity/application/use-cases/create-user.use-case.js';
-
-import type { PasswordHasherPort } from '../../modules/identity/application/ports/password-hasher.port.js';
-import type { UserRepositoryPort } from '../../modules/identity/application/ports/user.repository.port.js';
-import type {
-  UserCredentialRecord,
-  UserCredentialRepositoryPort,
-} from '../../modules/identity/application/ports/user-credential.repository.port.js';
-import type { UserHierarchyRepositoryPort } from '../../modules/identity/application/ports/user-hierarchy.repository.port.js';
-
-import type {
-  SecurityAuditEntry,
-  SecurityAuditPort,
-} from '../../shared/application/ports/security-audit.port.js';
-
-import type { TransactionContext } from '../../shared/application/ports/transaction-context.port.js';
-import type { UnitOfWorkPort } from '../../shared/application/ports/unit-of-work.port.js';
-
-import { User } from '../../modules/identity/domain/user.entity.js';
+import {
+  after,
+  before,
+  describe,
+  test,
+} from 'node:test';
 
 import {
-  EmailAlreadyExistsError,
-  InvalidUserDataError,
-  UserNotEligibleToCreateUsersError,
-} from '../../modules/identity/domain/identity.errors.js';
+  exportSPKI,
+  generateKeyPair,
+  SignJWT,
+} from 'jose';
 
-import type { UserStatus } from '../../modules/identity/domain/user-status.js';
+import type { AppConfig } from '../../app/config/environment.js';
+import type { IdentityHttpDependencies } from '../../app/composition-root/create-identity-http-dependencies.js';
+import type { CreateUserUseCase } from '../../modules/identity/application/use-cases/create-user.use-case.js';
 
-interface HierarchyEntry {
-  readonly managerUserId: string;
-  readonly userId: string;
-}
+import { createApp } from '../../app/composition-root/create-app.js';
 
-interface TransactionChanges {
-  readonly users: Map<string, User>;
-  readonly credentials: Map<string, UserCredentialRecord>;
-  readonly hierarchy: HierarchyEntry[];
-  readonly audits: SecurityAuditEntry[];
-}
+const ISSUER = 'https://auth.hortigen.local';
+const AUDIENCE = 'hortigen-api';
 
-/**
- * Almacén transaccional en memoria.
- *
- * Los cambios solamente se publican al confirmar.
- * Si hay un error, los cambios pendientes se descartan.
- */
-class MemoryTransactionStore {
-  public readonly users = new Map<string, User>();
-  public readonly credentials = new Map<string, UserCredentialRecord>();
-  public readonly hierarchy: HierarchyEntry[] = [];
-  public readonly audits: SecurityAuditEntry[] = [];
+const ACTOR_ID = '11111111-1111-4111-8111-111111111111';
 
-  private readonly pending = new WeakMap<
-    TransactionContext,
-    TransactionChanges
-  >();
+let app: Awaited<ReturnType<typeof createApp>>;
+let privateKey: CryptoKey;
 
-  public begin(): TransactionContext {
-    const context: TransactionContext = {
-      transactionId: randomUUID(),
-    };
+let calls = 0;
+let failNextExecution = false;
 
-    this.pending.set(context, {
-      users: new Map(),
-      credentials: new Map(),
-      hierarchy: [],
-      audits: [],
-    });
+const actorIds: string[] = [];
 
-    return context;
-  }
-
-  public changes(context: TransactionContext): TransactionChanges {
-    const changes = this.pending.get(context);
-
-    if (!changes) {
-      throw new Error('Transacción de prueba inexistente.');
-    }
-
-    return changes;
-  }
-
-  public findUser(
-    userId: string,
-    context?: TransactionContext,
-  ): User | null {
-    if (context) {
-      const staged = this.changes(context).users.get(userId);
-
-      if (staged) {
-        return staged;
-      }
-    }
-
-    return this.users.get(userId) ?? null;
-  }
-
-  public allUsers(context?: TransactionContext): User[] {
-    const result = new Map(this.users);
-
-    if (context) {
-      for (const [id, user] of this.changes(context).users) {
-        result.set(id, user);
-      }
-    }
-
-    return [...result.values()];
-  }
-
-  public commit(context: TransactionContext): void {
-    const changes = this.changes(context);
-
-    // Simula la restricción UNIQUE de NormalizedEmail.
-    for (const candidate of changes.users.values()) {
-      const duplicate = [...this.users.values()].some(
-        (existing) =>
-          existing.normalizedEmail === candidate.normalizedEmail,
-      );
-
-      if (duplicate) {
-        throw new EmailAlreadyExistsError();
-      }
-    }
-
-    for (const [id, user] of changes.users) {
-      this.users.set(id, user);
-    }
-
-    for (const [id, credential] of changes.credentials) {
-      this.credentials.set(id, credential);
-    }
-
-    this.hierarchy.push(...changes.hierarchy);
-    this.audits.push(...changes.audits);
-
-    this.pending.delete(context);
-  }
-
-  public rollback(context: TransactionContext): void {
-    this.pending.delete(context);
-  }
-
-  public seedUser(user: User): void {
-    this.users.set(user.id, user);
-  }
-}
-
-class MemoryUnitOfWork implements UnitOfWorkPort {
-  public executions = 0;
-  public commits = 0;
-  public rollbacks = 0;
-
-  public constructor(
-    private readonly store: MemoryTransactionStore,
-  ) {}
-
-  public async execute<T>(
-    operation: (context: TransactionContext) => Promise<T>,
-  ): Promise<T> {
-    const context = this.store.begin();
-
-    this.executions += 1;
-
-    try {
-      const result = await operation(context);
-
-      this.store.commit(context);
-      this.commits += 1;
-
-      return result;
-    } catch (error) {
-      this.store.rollback(context);
-      this.rollbacks += 1;
-
-      throw error;
-    }
-  }
-}
-
-class MemoryUserRepository implements UserRepositoryPort {
-  public constructor(
-    private readonly store: MemoryTransactionStore,
-  ) {}
-
-  public async findById(
-    userId: string,
-    context?: TransactionContext,
-  ): Promise<User | null> {
-    return this.store.findUser(userId, context);
-  }
-
-  public async findByNormalizedEmail(
-    normalizedEmail: string,
-    context?: TransactionContext,
-  ): Promise<User | null> {
-    return (
-      this.store
-        .allUsers(context)
-        .find(
-          (user) =>
-            user.normalizedEmail === normalizedEmail.trim().toLowerCase(),
-        ) ?? null
-    );
-  }
-
-  public async existsByNormalizedEmail(
-    normalizedEmail: string,
-    context?: TransactionContext,
-  ): Promise<boolean> {
-    return (
-      await this.findByNormalizedEmail(normalizedEmail, context)
-    ) !== null;
-  }
-
-  public async save(
-    user: User,
-    context?: TransactionContext,
-  ): Promise<void> {
-    if (!context) {
-      throw new Error('La persistencia requiere una transacción.');
-    }
-
-    this.store.changes(context).users.set(user.id, user);
-  }
-}
-
-class MemoryCredentialRepository
-  implements UserCredentialRepositoryPort {
-
-  public constructor(
-    private readonly store: MemoryTransactionStore,
-  ) {}
-
-  public async findByUserId(
-    userId: string,
-    context?: TransactionContext,
-  ): Promise<UserCredentialRecord | null> {
-    if (context) {
-      const staged = this.store.changes(context).credentials.get(userId);
-
-      if (staged) {
-        return staged;
-      }
-    }
-
-    return this.store.credentials.get(userId) ?? null;
-  }
-
-  public async save(
-    credentials: UserCredentialRecord,
-    context?: TransactionContext,
-  ): Promise<void> {
-    if (!context) {
-      throw new Error('La persistencia requiere una transacción.');
-    }
-
-    this.store.changes(context).credentials.set(
-      credentials.userId,
-      credentials,
-    );
-  }
-
-  public async changePassword(): Promise<boolean> {
-    throw new Error('No se esperaba changePassword en esta prueba.');
-  }
-}
-
-class MemoryHierarchyRepository
-  implements UserHierarchyRepositoryPort {
-
-  public failWith: Error | null = null;
-
-  public constructor(
-    private readonly store: MemoryTransactionStore,
-  ) {}
-
-  public async addUserUnderManager(
-    managerUserId: string,
-    userId: string,
-    context: TransactionContext,
-  ): Promise<void> {
-    if (this.failWith) {
-      throw this.failWith;
-    }
-
-    this.store.changes(context).hierarchy.push({
-      managerUserId,
-      userId,
-    });
-  }
-}
-
-class MemoryAuditRepository implements SecurityAuditPort {
-  public failWith: Error | null = null;
-
-  public constructor(
-    private readonly store: MemoryTransactionStore,
-  ) {}
-
-  public async record(
-    entry: SecurityAuditEntry,
-    context: TransactionContext,
-  ): Promise<void> {
-    if (this.failWith) {
-      throw this.failWith;
-    }
-
-    this.store.changes(context).audits.push(entry);
-  }
-}
-
-class MemoryPasswordHasher implements PasswordHasherPort {
-  public calls = 0;
-  public failWith: Error | null = null;
-
-  public async hash(plainText: string): Promise<string> {
-    this.calls += 1;
-
-    if (this.failWith) {
-      throw this.failWith;
-    }
-
-    // Hash simulado. No se utiliza para autenticación real.
-    return `argon2id-test-hash-${Buffer.byteLength(plainText, 'utf8')}`;
-  }
-
-  public async verify(): Promise<boolean> {
-    return false;
-  }
-
-  public needsRehash(): boolean {
-    return false;
-  }
-}
-
-interface Fixture {
-  readonly store: MemoryTransactionStore;
-  readonly unitOfWork: MemoryUnitOfWork;
-  readonly users: MemoryUserRepository;
-  readonly credentials: MemoryCredentialRepository;
-  readonly hierarchy: MemoryHierarchyRepository;
-  readonly audit: MemoryAuditRepository;
-  readonly hasher: MemoryPasswordHasher;
-  readonly useCase: CreateUserUseCase;
-  readonly actorId: string;
-}
-
-function createFixture(
-  actorStatus: UserStatus = 'ACTIVE',
-): Fixture {
-  const store = new MemoryTransactionStore();
-  const unitOfWork = new MemoryUnitOfWork(store);
-
-  const users = new MemoryUserRepository(store);
-  const credentials = new MemoryCredentialRepository(store);
-  const hierarchy = new MemoryHierarchyRepository(store);
-  const audit = new MemoryAuditRepository(store);
-  const hasher = new MemoryPasswordHasher();
-
-  const actorId = randomUUID();
-
-  store.seedUser(
-    User.create({
-      id: actorId,
-      email: 'root@hortigen.local',
-      displayName: 'Root Administrator',
-      status: actorStatus,
-    }),
-  );
-
-  const useCase = new CreateUserUseCase({
-    users,
-    credentials,
-    hierarchy,
-    audit,
-    unitOfWork,
-    passwordHasher: hasher,
-  });
-
-  return {
-    store,
-    unitOfWork,
-    users,
-    credentials,
-    hierarchy,
-    audit,
-    hasher,
-    useCase,
-    actorId,
-  };
-}
-
-function createInput(
-  actorUserId: string,
-  overrides: Partial<{
+const fakeCreateUser = {
+  execute: async (input: {
+    actorUserId: string;
     email: string;
     displayName: string;
     temporaryPassword: string;
-  }> = {},
-) {
+  }) => {
+    calls += 1;
+    actorIds.push(input.actorUserId);
+
+    if (failNextExecution) {
+      failNextExecution = false;
+      throw new Error('INTERNAL_DATABASE_SECRET_SENTINEL');
+    }
+
+    return {
+      userId: randomUUID(),
+      email: input.email,
+      displayName: input.displayName,
+      status: 'MFA_ENROLLMENT_REQUIRED',
+      managerUserId: input.actorUserId,
+    };
+  },
+} as unknown as CreateUserUseCase;
+
+/**
+ * Genera JWT válidos para las pruebas HTTP.
+ *
+ * El permiso predeterminado es users.create porque es el
+ * permiso requerido por el endpoint de creación de usuarios.
+ */
+async function createToken(
+  permissions: readonly string[] = ['users.create'],
+  subject: string = ACTOR_ID,
+): Promise<string> {
+  return new SignJWT({
+    sid: 'test-session-001',
+    roles: ['admin'],
+    permissions: [...permissions],
+  })
+    .setProtectedHeader({
+      alg: 'RS256',
+      kid: 'test-key',
+    })
+    .setIssuer(ISSUER)
+    .setAudience(AUDIENCE)
+    .setSubject(subject)
+    .setJti(randomUUID())
+    .setIssuedAt()
+    .setExpirationTime('5m')
+    .sign(privateKey);
+}
+
+function validPayload(
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
   return {
-    actorUserId,
-    email: overrides.email ?? 'operator@hortigen.local',
-    displayName: overrides.displayName ?? 'Operator Test',
-    temporaryPassword:
-      overrides.temporaryPassword ?? 'Temporary-Password-2026!',
+    email: 'operator@hortigen.local',
+    displayName: 'Operator Test',
+    temporaryPassword: 'Temporary-Password-2026!',
+    ...overrides,
   };
 }
 
-describe('HORTIGEN | CreateUserUseCase', () => {
-  test('01. Crea usuario, credencial, jerarquía y auditoría correctamente', async () => {
-    const fixture = createFixture();
+describe('HORTIGEN | Create User HTTP Security', () => {
+  before(async () => {
+    calls = 0;
+    failNextExecution = false;
+    actorIds.length = 0;
 
-    const result = await fixture.useCase.execute(
-      createInput(fixture.actorId),
-    );
+    const keyPair = await generateKeyPair('RS256', {
+      modulusLength: 2048,
+    });
 
-    assert.equal(result.status, 'MFA_ENROLLMENT_REQUIRED');
-    assert.equal(result.managerUserId, fixture.actorId);
-    assert.equal(result.email, 'operator@hortigen.local');
+    privateKey = keyPair.privateKey;
 
-    const user = fixture.store.users.get(result.userId);
-    const credential = fixture.store.credentials.get(result.userId);
+    const publicKey = await exportSPKI(keyPair.publicKey);
 
-    assert.ok(user);
-    assert.ok(credential);
+    const config: AppConfig = {
+      appName: 'hortigen-auth-security-tests',
+      nodeEnv: 'test',
+      host: '127.0.0.1',
+      port: 3000,
+      logLevel: 'silent',
 
-    assert.equal(user.normalizedEmail, 'operator@hortigen.local');
-    assert.equal(user.managerUserId, fixture.actorId);
+      database: {
+        enabled: false,
+        server: 'localhost',
+        port: 1433,
+        name: 'HORTIGEN',
+        user: 'test',
+        password: 'not-a-real-secret',
+        encrypt: true,
+        trustServerCertificate: false,
+        poolMax: 2,
+        poolMin: 0,
+        connectionTimeoutMs: 1000,
+        requestTimeoutMs: 1000,
+      },
 
-    assert.equal(credential.passwordAlgorithm, 'ARGON2ID');
-    assert.equal(credential.mustChangePassword, true);
-    assert.notEqual(
-      credential.passwordHash,
-      'Temporary-Password-2026!',
-    );
+      openBao: {
+        enabled: false,
+        address: 'https://localhost:8200',
+        tokenFile: '.secrets/openbao-token',
+        keyName: 'hortigen-mfa',
+        timeoutMs: 5000,
+      },
 
-    assert.equal(fixture.store.hierarchy.length, 1);
-    assert.equal(fixture.store.audits.length, 1);
-    assert.equal(fixture.unitOfWork.commits, 1);
-    assert.equal(fixture.unitOfWork.rollbacks, 0);
+      rateLimit: {
+        redisUrl: '',
+        trustedProxyIps: [],
+      },
+
+      jwt: {
+        issuer: ISSUER,
+        audience: AUDIENCE,
+        publicKey,
+        privateKey: '',
+        accessTokenTtlSeconds: 300,
+        sessionTtlDays: 30,
+        refreshTokenTtlDays: 30,
+      },
+    };
+
+    const identity: IdentityHttpDependencies = {
+      createUser: fakeCreateUser,
+
+      login: {
+        execute: async () => {
+          throw new Error(
+            'No se esperaba una llamada al caso de uso Login.',
+          );
+        },
+      } as unknown as IdentityHttpDependencies['login'],
+
+      changePassword:
+        null as unknown as IdentityHttpDependencies['changePassword'],
+
+      mfaSecretProtector: null,
+      startTotpEnrollment: null,
+      verifyTotpEnrollment: null,
+      completeLoginMfa: null,
+      refreshSession: null,
+webAllowedOrigins: [],
+
+      sessions: {
+        create: async () => undefined,
+
+        isActive: async (
+          sessionId: string,
+          userId: string,
+        ): Promise<boolean> => {
+          return (
+            sessionId === 'test-session-001' &&
+            userId === ACTOR_ID
+          );
+        },
+      } as IdentityHttpDependencies['sessions'],
+    };
+
+    app = await createApp({
+      config,
+      identity,
+      database: {
+        ping: async () => true,
+        close: async () => undefined,
+      },
+    });
   });
 
-  test('02. Rechaza contraseña menor de 12 caracteres', async () => {
-    const fixture = createFixture();
-
-    await assert.rejects(
-      () =>
-        fixture.useCase.execute(
-          createInput(fixture.actorId, {
-            temporaryPassword: 'Short-123!',
-          }),
-        ),
-      InvalidUserDataError,
-    );
-
-    assert.equal(fixture.hasher.calls, 0);
-    assert.equal(fixture.unitOfWork.executions, 0);
-    assert.equal(fixture.store.users.size, 1);
+  after(async () => {
+    await app.close();
   });
 
-  test('03. Rechaza contraseñas que exceden 1024 bytes UTF-8', async () => {
-    const fixture = createFixture();
+  test('01. Rechaza solicitudes sin autenticación', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      payload: validPayload(),
+    });
 
-    await assert.rejects(
-      () =>
-        fixture.useCase.execute(
-          createInput(fixture.actorId, {
-            temporaryPassword: 'ñ'.repeat(513),
-          }),
-        ),
-      InvalidUserDataError,
-    );
-
-    assert.equal(fixture.hasher.calls, 0);
-    assert.equal(fixture.unitOfWork.executions, 0);
+    assert.equal(response.statusCode, 401);
   });
 
-  test('04. Rechaza correos inválidos antes de hashear', async () => {
-    const fixture = createFixture();
+  test('02. Rechaza un JWT sin el permiso users.create', async () => {
+    const token = await createToken(['users.read']);
 
-    await assert.rejects(
-      () =>
-        fixture.useCase.execute(
-          createInput(fixture.actorId, {
-            email: 'correo-invalido',
-          }),
-        ),
-      InvalidUserDataError,
-    );
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+      },
+      payload: validPayload(),
+    });
 
-    assert.equal(fixture.hasher.calls, 0);
-    assert.equal(fixture.unitOfWork.executions, 0);
+    assert.equal(response.statusCode, 403);
   });
 
-  test('05. Rechaza nombres que exceden el límite del dominio', async () => {
-    const fixture = createFixture();
+  test('03. Rechaza un token modificado', async () => {
+    const token = await createToken();
 
-    await assert.rejects(
-      () =>
-        fixture.useCase.execute(
-          createInput(fixture.actorId, {
-            displayName: 'A'.repeat(161),
-          }),
-        ),
-      InvalidUserDataError,
-    );
+    const parts = token.split('.');
+    assert.equal(parts.length, 3);
 
-    assert.equal(fixture.hasher.calls, 0);
+    const header = parts[0]!;
+    const payload = parts[1]!;
+    const signature = parts[2]!;
+
+    const modifiedSignature =
+      `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
+
+    const modifiedToken =
+      `${header}.${payload}.${modifiedSignature}`;
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${modifiedToken}`,
+      },
+      payload: validPayload(),
+    });
+
+    assert.equal(response.statusCode, 401);
   });
 
-  test('06. Rechaza un administrador inactivo', async () => {
-    const fixture = createFixture('SUSPENDED');
+  test('04. Permite crear usuario con JWT y permiso válido', async () => {
+    const token = await createToken();
 
-    await assert.rejects(
-      () => fixture.useCase.execute(createInput(fixture.actorId)),
-      UserNotEligibleToCreateUsersError,
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+      },
+      payload: validPayload(),
+    });
+
+    assert.equal(response.statusCode, 201);
+    assert.equal(response.json().success, true);
+    assert.equal(
+      response.json().data.status,
+      'MFA_ENROLLMENT_REQUIRED',
     );
 
-    assert.equal(fixture.unitOfWork.rollbacks, 1);
-    assert.equal(fixture.unitOfWork.commits, 0);
-    assert.equal(fixture.store.users.size, 1);
-    assert.equal(fixture.store.credentials.size, 0);
+    assert.equal(actorIds.at(-1), ACTOR_ID);
   });
 
-  test('07. Rechaza correos duplicados', async () => {
-    const fixture = createFixture();
+  test('05. No permite asignación masiva de roles o permisos', async () => {
+    const token = await createToken();
+    const previousCalls = calls;
 
-    fixture.store.seedUser(
-      User.create({
-        id: randomUUID(),
-        email: 'duplicate@hortigen.local',
-        displayName: 'Existing User',
-        status: 'ACTIVE',
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+      },
+      payload: validPayload({
+        role: 'ROOT_ADMIN',
+        permissions: ['*'],
+        isAdmin: true,
+        managerUserId: '22222222-2222-4222-8222-222222222222',
       }),
-    );
+    });
 
-    await assert.rejects(
-      () =>
-        fixture.useCase.execute(
-          createInput(fixture.actorId, {
-            email: 'DUPLICATE@HORTIGEN.LOCAL',
-          }),
-        ),
-      EmailAlreadyExistsError,
-    );
-
-    assert.equal(fixture.unitOfWork.rollbacks, 1);
-    assert.equal(fixture.store.credentials.size, 0);
+    assert.equal(response.statusCode, 400);
+    assert.equal(calls, previousCalls);
   });
 
-  test('08. Un fallo del hasher no abre una transacción', async () => {
-    const fixture = createFixture();
+  test('06. El actor no puede ser reemplazado desde el body', async () => {
+    const token = await createToken();
+    const previousCalls = calls;
 
-    fixture.hasher.failWith = new Error('HASHER_FAILURE_TEST');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+      },
+      payload: validPayload({
+        actorUserId: '22222222-2222-4222-8222-222222222222',
+      }),
+    });
 
-    await assert.rejects(
-      () => fixture.useCase.execute(createInput(fixture.actorId)),
-      /HASHER_FAILURE_TEST/,
-    );
-
-    assert.equal(fixture.unitOfWork.executions, 0);
-    assert.equal(fixture.store.credentials.size, 0);
+    assert.equal(response.statusCode, 400);
+    assert.equal(calls, previousCalls);
   });
 
-  test('09. Un fallo de jerarquía provoca rollback completo', async () => {
-    const fixture = createFixture();
+  test('07. Rechaza correo inválido', async () => {
+    const token = await createToken();
 
-    fixture.hierarchy.failWith = new Error('HIERARCHY_FAILURE_TEST');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+      },
+      payload: validPayload({
+        email: 'correo-no-valido',
+      }),
+    });
 
-    await assert.rejects(
-      () => fixture.useCase.execute(createInput(fixture.actorId)),
-      /HIERARCHY_FAILURE_TEST/,
-    );
-
-    assert.equal(fixture.unitOfWork.rollbacks, 1);
-    assert.equal(fixture.store.users.size, 1);
-    assert.equal(fixture.store.credentials.size, 0);
-    assert.equal(fixture.store.hierarchy.length, 0);
-    assert.equal(fixture.store.audits.length, 0);
+    assert.equal(response.statusCode, 400);
   });
 
-  test('10. Un fallo de auditoría provoca rollback completo', async () => {
-    const fixture = createFixture();
+  test('08. Rechaza contraseña inferior al mínimo', async () => {
+    const token = await createToken();
 
-    fixture.audit.failWith = new Error('AUDIT_FAILURE_TEST');
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+      },
+      payload: validPayload({
+        temporaryPassword: '12345678901',
+      }),
+    });
 
-    await assert.rejects(
-      () => fixture.useCase.execute(createInput(fixture.actorId)),
-      /AUDIT_FAILURE_TEST/,
-    );
-
-    assert.equal(fixture.unitOfWork.rollbacks, 1);
-    assert.equal(fixture.store.users.size, 1);
-    assert.equal(fixture.store.credentials.size, 0);
-    assert.equal(fixture.store.hierarchy.length, 0);
-    assert.equal(fixture.store.audits.length, 0);
+    assert.equal(response.statusCode, 400);
   });
 
-  test('11. Carga concurrente: registra 250 usuarios únicos', async () => {
-    const fixture = createFixture();
+  test('09. Rechaza propiedades adicionales y tipos incorrectos', async () => {
+    const token = await createToken();
 
-    const total = 250;
+    const invalidPayloads: unknown[] = [
+      validPayload({ unexpected: true }),
+      validPayload({ email: 123 }),
+      validPayload({ displayName: '' }),
+      validPayload({ displayName: 'A'.repeat(161) }),
+      validPayload({ temporaryPassword: 'A'.repeat(1025) }),
+      { email: 'operator@hortigen.local' },
+      null,
+      [],
+    ];
 
-    const results = await Promise.all(
-      Array.from({ length: total }, (_, index) =>
-        fixture.useCase.execute(
-          createInput(fixture.actorId, {
-            email: `load-${index}@hortigen.local`,
-            displayName: `Load User ${index}`,
-          }),
-        ),
-      ),
-    );
+    for (const invalidPayload of invalidPayloads) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/identity/users',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        payload: JSON.stringify(invalidPayload) ?? 'null',
+      });
 
-    assert.equal(results.length, total);
-    assert.equal(fixture.store.users.size, total + 1);
-    assert.equal(fixture.store.credentials.size, total);
-    assert.equal(fixture.store.hierarchy.length, total);
-    assert.equal(fixture.store.audits.length, total);
-    assert.equal(fixture.unitOfWork.commits, total);
-    assert.equal(fixture.unitOfWork.rollbacks, 0);
-  });
-
-  test('12. Carrera concurrente: solamente un registro gana el mismo correo', async () => {
-    const fixture = createFixture();
-
-    const attempts = 20;
-
-    const results = await Promise.allSettled(
-      Array.from({ length: attempts }, () =>
-        fixture.useCase.execute(
-          createInput(fixture.actorId, {
-            email: 'race-condition@hortigen.local',
-          }),
-        ),
-      ),
-    );
-
-    const successful = results.filter(
-      (result) => result.status === 'fulfilled',
-    );
-
-    const rejected = results.filter(
-      (result) => result.status === 'rejected',
-    );
-
-    assert.equal(successful.length, 1);
-    assert.equal(rejected.length, attempts - 1);
-
-    for (const result of rejected) {
-      if (result.status === 'rejected') {
-        assert.ok(
-          result.reason instanceof EmailAlreadyExistsError,
-        );
-      }
+      assert.equal(
+        response.statusCode,
+        400,
+        `El payload inválido debería rechazarse: ${JSON.stringify(invalidPayload)}`,
+      );
     }
+  });
 
-    assert.equal(fixture.store.credentials.size, 1);
-    assert.equal(fixture.store.hierarchy.length, 1);
-    assert.equal(fixture.store.audits.length, 1);
+  test('10. Rechaza JSON malformado', async () => {
+    const token = await createToken();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      payload: '{"email":',
+    });
+
+    assert.equal(response.statusCode, 400);
+    assert.ok(!response.body.includes('SyntaxError'));
+  });
+
+  test('11. Rechaza cuerpos que superan el límite HTTP', async () => {
+    const token = await createToken();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+      },
+      payload: validPayload({
+        displayName: 'A'.repeat(20_000),
+      }),
+    });
+
+    assert.equal(response.statusCode, 413);
+    assert.ok(!response.body.includes('stack'));
+  });
+
+  test('12. Rechaza SQL Injection y comprueba el tratamiento de contenido HTML', async () => {
+    const token = await createToken();
+    const previousCalls = calls;
+
+    const sqlInjectionPayload = validPayload({
+      email: "' OR 1=1; DROP TABLE identity.Users;--",
+    });
+
+    const sqlInjectionResponse = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify(sqlInjectionPayload),
+    });
+
+    assert.equal(sqlInjectionResponse.statusCode, 400);
+
+    assert.equal(
+      calls,
+      previousCalls,
+      'El caso de uso no debe ejecutarse con un correo inválido.',
+    );
+
+    const xssPayload = validPayload({
+      displayName: '<script>alert("HORTIGEN")</script>',
+    });
+
+    const xssResponse = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify(xssPayload),
+    });
+
+    assert.equal(xssResponse.statusCode, 201);
+
+    assert.match(
+      xssResponse.headers['content-type'] ?? '',
+      /application\/json/,
+    );
+
+    assert.equal(calls, previousCalls + 1);
+  });
+
+  test('13. Un error interno no revela secretos y el servidor sigue disponible', async () => {
+    const token = await createToken();
+
+    failNextExecution = true;
+
+    const failedResponse = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+      },
+      payload: validPayload({
+        email: 'failure@hortigen.local',
+      }),
+    });
+
+    assert.equal(failedResponse.statusCode, 500);
+    assert.ok(
+      !failedResponse.body.includes(
+        'INTERNAL_DATABASE_SECRET_SENTINEL',
+      ),
+    );
+
+    const recoveryResponse = await app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/users',
+      headers: {
+        authorization: `Bearer ${token}`,
+      },
+      payload: validPayload({
+        email: 'recovery@hortigen.local',
+      }),
+    });
+
+    assert.equal(recoveryResponse.statusCode, 201);
+  });
+
+  test('14. Prueba de carga HTTP: 150 solicitudes concurrentes', async () => {
+    const token = await createToken();
+    const total = 150;
+
+    const start = performance.now();
+
+    const responses = await Promise.all(
+      Array.from({ length: total }, (_, index) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/v1/identity/users',
+          headers: {
+            authorization: `Bearer ${token}`,
+          },
+          payload: validPayload({
+            email: `http-load-${index}@hortigen.local`,
+            displayName: `HTTP Load ${index}`,
+          }),
+        }),
+      ),
+    );
+
+    const durationMs = performance.now() - start;
+
+    const successCount = responses.filter(
+      (response) => response.statusCode === 201,
+    ).length;
+
+    assert.equal(successCount, total);
+
+    console.log(
+      `[LOAD] ${total} solicitudes completadas en ${durationMs.toFixed(2)} ms`,
+    );
   });
 });

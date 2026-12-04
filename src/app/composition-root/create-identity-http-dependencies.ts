@@ -9,6 +9,10 @@ import type {
   UserSessionRepositoryPort,
 } from '../../modules/identity/application/ports/user-session.repository.port.js';
 
+import {
+  RefreshSessionUseCase,
+} from '../../modules/identity/application/use-cases/refresh-session.use-case.js';
+
 import type {
   AppConfig,
 } from '../config/environment.js';
@@ -81,6 +85,8 @@ export interface IdentityHttpDependencies {
   readonly login: LoginUseCase;
   readonly changePassword: ChangePasswordUseCase;
 
+  readonly webAllowedOrigins: readonly string[];
+  readonly refreshSession: RefreshSessionUseCase | null;
   readonly verifyTotpEnrollment: VerifyTotpEnrollmentUseCase | null;
   readonly mfaSecretProtector: MfaSecretProtectorPort | null;
   readonly startTotpEnrollment: StartTotpEnrollmentUseCase | null;
@@ -258,6 +264,26 @@ const completeLoginMfa =
           config.jwt.refreshTokenTtlDays,
       })
     : null;
+    /*
+ * Renovación de sesiones.
+ *
+ * Solo se habilita cuando OpenBao y el emisor JWT
+ * están correctamente configurados.
+ */
+const refreshSession =
+  mfaSecretProtector && accessTokenIssuer
+    ? new RefreshSessionUseCase({
+        refreshTokens: persistence.refreshTokens,
+        authorization: persistence.authorization,
+        unitOfWork: persistence.unitOfWork,
+        accessTokenIssuer,
+        tokenGenerator,
+        tokenHasher,
+        audit: persistence.audit,
+        refreshTokenTtlDays:
+          config.jwt.refreshTokenTtlDays,
+      })
+    : null;
 
   const startTotpEnrollment =
     mfaSecretProtector
@@ -283,6 +309,7 @@ const completeLoginMfa =
     startTotpEnrollment,
     completeLoginMfa,
     sessions: persistence.sessions,
-    
+    refreshSession,
+    webAllowedOrigins: config.webAllowedOrigins ?? [],
   };
 }

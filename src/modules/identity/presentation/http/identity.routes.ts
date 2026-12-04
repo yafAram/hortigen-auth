@@ -4,6 +4,10 @@ import type {
   FastifyRequest,
 } from 'fastify';
 
+import {
+  InvalidRefreshTokenError,
+} from '../../application/use-cases/refresh-session.use-case.js';
+
 import type {
   IdentityHttpDependencies,
 } from '../../../../app/composition-root/create-identity-http-dependencies.js';
@@ -36,6 +40,10 @@ interface CreateUserBody {
   email: string;
   displayName: string;
   temporaryPassword: string;
+}
+
+interface RefreshSessionBody {
+  refreshToken: string;
 }
 
 interface LoginBody {
@@ -520,6 +528,200 @@ app.post<{ Body: CompleteLoginMfaBody }>(
       }
     },
   );
+
+
+  /*
+ * POST /api/v1/identity/session/refresh
+ *
+ * Cliente web.
+ *
+ * El refresh token se recibe exclusivamente desde la cookie.
+ * El cliente no puede enviar el token mediante el body.
+ */
+app.post(
+  '/session/refresh',
+  {
+    config: {
+      rateLimit: {
+        max: 10,
+        timeWindow: '1 minute',
+      },
+    },
+  },
+  async (request, reply) => {
+    if (!dependencies.refreshSession) {
+      throw HttpError.serviceUnavailable();
+    }
+
+    /*
+     * La cookie se utiliza para autenticación automática
+     * del navegador. Por ello exigimos un Origin permitido.
+     */
+    const origin = request.headers.origin;
+
+    const allowedOrigins =
+      (dependencies as IdentityHttpDependencies & {
+        webAllowedOrigins?: readonly string[];
+      }).webAllowedOrigins ?? [];
+
+    if (
+      typeof origin !== 'string' ||
+      !allowedOrigins.includes(origin)
+    ) {
+      throw HttpError.unauthorized();
+    }
+
+    if (
+      request.headers['sec-fetch-site'] === 'cross-site'
+    ) {
+      throw HttpError.unauthorized();
+    }
+
+    const cookieHeader = request.headers.cookie ?? '';
+
+    const cookieValues = cookieHeader
+      .split(';')
+      .map((value) => value.trim())
+      .filter((value) =>
+        value.startsWith('hortigen_refresh='),
+      );
+
+    /*
+     * Se rechazan cookies ausentes o duplicadas.
+     */
+    if (cookieValues.length !== 1) {
+      throw HttpError.unauthorized();
+    }
+
+    const refreshToken =
+      cookieValues[0]?.slice(
+        'hortigen_refresh='.length,
+      );
+
+    if (
+      !refreshToken ||
+      !/^[A-Za-z0-9_-]{43}$/.test(refreshToken)
+    ) {
+      throw HttpError.unauthorized();
+    }
+
+    try {
+      const result =
+        await dependencies.refreshSession.execute({
+          refreshToken,
+        });
+
+      const maxAge = Math.max(
+        0,
+        Math.floor(
+          (
+            result.refreshTokenExpiresAtUtc.getTime() -
+            Date.now()
+          ) / 1000,
+        ),
+      );
+
+      reply.header(
+        'Set-Cookie',
+        [
+          `hortigen_refresh=${result.refreshToken}`,
+          'Path=/api/v1/identity/session/refresh',
+          'HttpOnly',
+          'Secure',
+          'SameSite=Strict',
+          `Max-Age=${maxAge}`,
+          `Expires=${result.refreshTokenExpiresAtUtc.toUTCString()}`,
+        ].join('; '),
+      );
+
+      reply.header('Cache-Control', 'no-store');
+      reply.header('Pragma', 'no-cache');
+
+      return reply.code(200).send({
+        success: true,
+        data: {
+          userId: result.userId,
+          sessionId: result.sessionId,
+          accessToken: result.accessToken,
+          accessTokenExpiresAtUtc:
+            result.accessTokenExpiresAtUtc,
+          refreshTokenExpiresAtUtc:
+            result.refreshTokenExpiresAtUtc,
+        },
+      });
+    } catch (error) {
+      if (error instanceof InvalidRefreshTokenError) {
+        throw HttpError.unauthorized();
+      }
+
+      throw error;
+    }
+  },
+);
+
+
+  /*
+ * POST /api/v1/identity/session/refresh/mobile
+ *
+ * Cliente móvil.
+ *
+ * El refresh token debe almacenarse en Keychain
+ * o Android Keystore, nunca en almacenamiento plano.
+ */
+app.post<{ Body: RefreshSessionBody }>(
+  '/session/refresh/mobile',
+  {
+    config: {
+      rateLimit: {
+        max: 10,
+        timeWindow: '1 minute',
+      },
+    },
+
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['refreshToken'],
+        properties: {
+          refreshToken: {
+            type: 'string',
+            minLength: 43,
+            maxLength: 43,
+            pattern: '^[A-Za-z0-9_-]{43}$',
+          },
+        },
+      },
+    },
+  },
+  async (request, reply) => {
+    if (!dependencies.refreshSession) {
+      throw HttpError.serviceUnavailable();
+    }
+
+    try {
+      const result =
+        await dependencies.refreshSession.execute({
+          refreshToken: request.body.refreshToken,
+        });
+
+      reply.header('Cache-Control', 'no-store');
+      reply.header('Pragma', 'no-cache');
+
+      return reply.code(200).send({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      if (error instanceof InvalidRefreshTokenError) {
+        throw HttpError.unauthorized();
+      }
+
+      throw error;
+    }
+  },
+);
+
 
   /*
    * POST /api/v1/identity/users
