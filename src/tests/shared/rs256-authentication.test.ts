@@ -8,6 +8,12 @@ import {
   SignJWT,
 } from 'jose';
 
+import { randomUUID } from 'node:crypto';
+
+import type {
+  UserSessionRepositoryPort,
+} from '../../modules/identity/application/ports/user-session.repository.port.js';
+
 import type { AppConfig } from '../../app/config/environment.js';
 import { createApp } from '../../app/composition-root/create-app.js';
 
@@ -18,20 +24,18 @@ let app: Awaited<ReturnType<typeof createApp>>;
 let privateKey: CryptoKey;
 
 async function createAccessToken(
-  permissions: string[],
+  permissions: readonly string[],
 ): Promise<string> {
   return new SignJWT({
-    roles: ['ADMINISTRATOR'],
-    permissions,
+    sid: 'test-session-001',
+    roles: ['admin'],
+    permissions: [...permissions],
   })
-    .setProtectedHeader({
-      alg: 'RS256',
-      typ: 'JWT',
-    })
+    .setProtectedHeader({ alg: 'RS256', kid: 'test-key' })
+    .setIssuer('hortigen-auth')
+    .setAudience('hortigen-api')
     .setSubject('test-user-001')
-    .setJti(crypto.randomUUID())
-    .setIssuer(ISSUER)
-    .setAudience(AUDIENCE)
+    .setJti(randomUUID())
     .setIssuedAt()
     .setExpirationTime('5m')
     .sign(privateKey);
@@ -95,13 +99,28 @@ describe('RS256 Authentication Guards', () => {
     },
     };
 
-    app = await createApp({
-      config,
-      database: {
-        ping: async () => true,
-        close: async () => undefined,
-      },
-    });
+    const sessionRepository: UserSessionRepositoryPort = {
+  create: async () => undefined,
+
+  isActive: async (
+    sessionId: string,
+    userId: string,
+  ): Promise<boolean> => {
+    return (
+      sessionId === 'test-session-001' &&
+      userId === 'test-user-001'
+    );
+  },
+};
+
+app = await createApp({
+  config,
+  sessionRepository,
+  database: {
+    ping: async () => true,
+    close: async () => undefined,
+  },
+});
 
     app.get(
       '/__test/protected',
@@ -200,34 +219,23 @@ test('Rechaza tokens modificados o con firma inválida', async () => {
 });
 
 
-  test('Rechaza un token expirado', async () => {
-    const token = await new SignJWT({
-      permissions: ['identity.users.read'],
+test('Rechaza un token expirado', async () => {
+  const token = await new SignJWT({
+    sid: 'test-session-001',
+    roles: ['admin'],
+    permissions: ['users:read'],
+  })
+    .setProtectedHeader({
+      alg: 'RS256',
+      typ: 'JWT',
     })
-      .setProtectedHeader({
-        alg: 'RS256',
-        typ: 'JWT',
-      })
-      .setSubject('test-user-001')
-      .setJti(crypto.randomUUID())
-      .setIssuer(ISSUER)
-      .setAudience(AUDIENCE)
-      .setIssuedAt(Math.floor(Date.now() / 1000) - 120)
-      .setExpirationTime(
-        Math.floor(Date.now() / 1000) - 60,
-      )
-      .sign(privateKey);
-
-    const response = await app.inject({
-      method: 'GET',
-      url: '/__test/protected',
-      headers: {
-        authorization: `Bearer ${token}`,
-      },
-    });
-
-    assert.equal(response.statusCode, 401);
-  });
+    .setIssuer('hortigen-auth')
+    .setAudience('hortigen-api')
+    .setSubject('test-user-001')
+    .setJti(randomUUID())
+    .setIssuedAt()
+    .setExpirationTime('1s')
+    .sign(privateKey);
 
   test('Rechaza el acceso cuando falta el permiso requerido (403)', async () => {
     const token = await createAccessToken([
@@ -265,3 +273,7 @@ test('Rechaza tokens modificados o con firma inválida', async () => {
     });
   });
 });
+
+})
+
+

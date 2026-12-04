@@ -7,6 +7,8 @@ import {
   test,
 } from 'node:test';
 
+import { randomUUID } from 'node:crypto';
+
 import {
   exportSPKI,
   generateKeyPair,
@@ -58,21 +60,19 @@ const fakeCreateUser = {
 } as unknown as CreateUserUseCase;
 
 async function createToken(
-  permissions: string[] = ['users.create'],
-  subject = ACTOR_ID,
+  permissions: readonly string[] = ['users.read'],
+  subject: string = ACTOR_ID,
 ): Promise<string> {
   return new SignJWT({
-    roles: ['ROOT_ADMIN'],
-    permissions,
+    sid: 'test-session-001',
+    roles: ['admin'],
+    permissions: [...permissions],
   })
-    .setProtectedHeader({
-      alg: 'RS256',
-      typ: 'JWT',
-    })
+    .setProtectedHeader({ alg: 'RS256', kid: 'test-key' })
+    .setIssuer('hortigen-auth')
+    .setAudience('hortigen-api')
     .setSubject(subject)
-    .setJti(crypto.randomUUID())
-    .setIssuer(ISSUER)
-    .setAudience(AUDIENCE)
+    .setJti(randomUUID())
     .setIssuedAt()
     .setExpirationTime('5m')
     .sign(privateKey);
@@ -164,6 +164,20 @@ const identity: IdentityHttpDependencies = {
   startTotpEnrollment: null,
   verifyTotpEnrollment: null,
   completeLoginMfa: null,
+  sessions: {
+  create: async () => undefined,
+
+  isActive: async (
+    sessionId: string,
+    userId: string,
+  ): Promise<boolean> => {
+    return (
+      sessionId === 'test-session-001' &&
+      userId === ACTOR_ID
+    );
+  },
+} as IdentityHttpDependencies['sessions'],
+
 };
 
     app = await createApp({

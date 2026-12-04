@@ -4,6 +4,10 @@ import { randomUUID } from 'node:crypto';
 import rateLimit from '@fastify/rate-limit';
 import { Redis } from 'ioredis';
 
+import type {
+  UserSessionRepositoryPort,
+} from '../../modules/identity/application/ports/user-session.repository.port.js';
+
 import Fastify, {
   LogController,
   type FastifyInstance,
@@ -34,6 +38,13 @@ export interface AppDependencies {
   readonly config: AppConfig;
   readonly database?: DatabaseHealthPort;
   readonly identity?: IdentityHttpDependencies;
+    /**
+   * Permite inyectar el repositorio de sesiones cuando la
+   * aplicación se compone sin registrar el módulo Identity.
+   *
+   * En la configuración normal, se utiliza identity.sessions.
+   */
+  readonly sessionRepository?: UserSessionRepositoryPort;
 }
 
 /**
@@ -156,12 +167,30 @@ export async function createApp(
         ? await Rs256JwtTokenVerifier.create(config.jwt)
         : new UnavailableTokenVerifier();
 
-    app.decorateRequest('auth', null);
+app.decorateRequest('auth', null);
 
-    app.decorate(
-      'security',
-      createSecurityGuards(tokenVerifier),
-    );
+/*
+ * Repositorio de sesiones.
+ *
+ * Prioridad:
+ * 1. Repositorio proporcionado por el módulo Identity.
+ * 2. Repositorio inyectado explícitamente.
+ * 3. null: las rutas protegidas responderán 503.
+ *
+ * Nunca se omite la validación de sesiones.
+ */
+const sessionRepository =
+  dependencies.identity?.sessions ??
+  dependencies.sessionRepository ??
+  null;
+
+app.decorate(
+  'security',
+  createSecurityGuards(
+    tokenVerifier,
+    sessionRepository,
+  ),
+);
 
     /*
      * Health endpoints.

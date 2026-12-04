@@ -6,6 +6,10 @@ import type {
 } from '../../shared/infrastructure/database/sql-server-connection.js';
 
 import type {
+  UserSessionRepositoryPort,
+} from '../../modules/identity/application/ports/user-session.repository.port.js';
+
+import type {
   AppConfig,
 } from '../config/environment.js';
 
@@ -81,6 +85,7 @@ export interface IdentityHttpDependencies {
   readonly mfaSecretProtector: MfaSecretProtectorPort | null;
   readonly startTotpEnrollment: StartTotpEnrollmentUseCase | null;
   readonly completeLoginMfa: CompleteLoginMfaUseCase | null;
+  readonly sessions: UserSessionRepositoryPort;
 }
 
 /**
@@ -277,6 +282,7 @@ const completeLoginMfa =
     mfaSecretProtector,
     startTotpEnrollment,
     completeLoginMfa,
+    sessions: persistence.sessions,
     
   };
 }
