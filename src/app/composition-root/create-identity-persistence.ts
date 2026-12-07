@@ -5,18 +5,19 @@ import type { RootAdminBootstrapPort } from '../../modules/identity/application/
 import type { UserHierarchyRepositoryPort } from '../../modules/identity/application/ports/user-hierarchy.repository.port.js';
 import type { UserStatusRepositoryPort } from '../../modules/identity/application/ports/user-status.repository.port.js';
 import type { MfaMethodRepositoryPort } from '../../modules/identity/application/ports/mfa-method.repository.port.js';
+import type { MfaAttemptRepositoryPort } from '../../modules/identity/application/ports/mfa-attempt.repository.port.js';
 import type { LoginAttemptRepositoryPort } from '../../modules/identity/application/ports/login-attempt.repository.port.js';
 import type { AuthChallengeRepositoryPort } from '../../modules/identity/application/ports/auth-challenge.repository.port.js';
 import type { SessionRevocationRepositoryPort } from '../../modules/identity/application/ports/session-revocation.repository.port.js';
-
-
-
-
-import type {UserAuthorizationRepositoryPort,} from '../../modules/identity/application/ports/user-authorization.repository.port.js';
-
-import {SqlServerUserAuthorizationRepository,} from '../../modules/identity/infrastructure/persistence/sql-server-user-authorization.repository.js';
-
-import type {RefreshTokenRepositoryPort,} from '../../modules/identity/application/ports/refresh-token.repository.port.js';
+import type {
+  UserAuthorizationRepositoryPort,
+} from '../../modules/identity/application/ports/user-authorization.repository.port.js';
+import type {
+  RefreshTokenRepositoryPort,
+} from '../../modules/identity/application/ports/refresh-token.repository.port.js';
+import type {
+  UserSessionRepositoryPort,
+} from '../../modules/identity/application/ports/user-session.repository.port.js';
 
 import type { UnitOfWorkPort } from '../../shared/application/ports/unit-of-work.port.js';
 import type { SecurityAuditPort } from '../../shared/application/ports/security-audit.port.js';
@@ -31,14 +32,13 @@ import { SqlServerUserCredentialRepository } from '../../modules/identity/infras
 import { SqlServerRootAdminBootstrapRepository } from '../../modules/identity/infrastructure/persistence/sql-server-root-admin-bootstrap.repository.js';
 import { SqlServerUserHierarchyRepository } from '../../modules/identity/infrastructure/persistence/sql-server-user-hierarchy.repository.js';
 import { SqlServerMfaMethodRepository } from '../../modules/identity/infrastructure/persistence/sql-server-mfa-method.repository.js';
+import { SqlServerMfaAttemptRepository } from '../../modules/identity/infrastructure/persistence/sql-server-mfa-attempt.repository.js';
 import { SqlServerLoginAttemptRepository } from '../../modules/identity/infrastructure/persistence/sql-server-login-attempt.repository.js';
 import { SqlServerAuthChallengeRepository } from '../../modules/identity/infrastructure/persistence/sql-server-auth-challenge.repository.js';
 import { SqlServerSessionRevocationRepository } from '../../modules/identity/infrastructure/persistence/sql-server-session-revocation.repository.js';
-
-import type {UserSessionRepositoryPort,} from '../../modules/identity/application/ports/user-session.repository.port.js';
-
-import {SqlServerUserSessionRepository,} from '../../modules/identity/infrastructure/persistence/sql-server-user-session.repository.js';
-import {SqlServerRefreshTokenRepository,} from '../../modules/identity/infrastructure/persistence/sql-server-refresh-token.repository.js';
+import { SqlServerUserSessionRepository } from '../../modules/identity/infrastructure/persistence/sql-server-user-session.repository.js';
+import { SqlServerRefreshTokenRepository } from '../../modules/identity/infrastructure/persistence/sql-server-refresh-token.repository.js';
+import { SqlServerUserAuthorizationRepository } from '../../modules/identity/infrastructure/persistence/sql-server-user-authorization.repository.js';
 
 /**
  * Contratos de persistencia disponibles para Identity.
@@ -56,6 +56,7 @@ export interface IdentityPersistenceDependencies {
   readonly unitOfWork: UnitOfWorkPort;
   readonly userStatus: UserStatusRepositoryPort;
   readonly mfaMethods: MfaMethodRepositoryPort;
+  readonly mfaAttempts: MfaAttemptRepositoryPort;
   readonly loginAttempts: LoginAttemptRepositoryPort;
   readonly authChallenges: AuthChallengeRepositoryPort;
   readonly sessionRevocation: SessionRevocationRepositoryPort;
@@ -93,6 +94,8 @@ export function createIdentityPersistence(
 
     mfaMethods: new SqlServerMfaMethodRepository(database),
 
+    mfaAttempts: new SqlServerMfaAttemptRepository(database),
+
     loginAttempts:
       new SqlServerLoginAttemptRepository(database),
 
@@ -101,12 +104,13 @@ export function createIdentityPersistence(
 
     sessionRevocation:
       new SqlServerSessionRevocationRepository(),
-    
-      sessions: new SqlServerUserSessionRepository(database),
+
+    sessions: new SqlServerUserSessionRepository(database),
+
     refreshTokens:
       new SqlServerRefreshTokenRepository(),
-    
+
     authorization:
-  new SqlServerUserAuthorizationRepository(database),
-    };
+      new SqlServerUserAuthorizationRepository(database),
+  };
 }

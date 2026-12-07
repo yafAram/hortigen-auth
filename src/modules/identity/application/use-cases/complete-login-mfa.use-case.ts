@@ -11,6 +11,10 @@ import type {
 } from '../ports/mfa-method.repository.port.js';
 
 import type {
+  MfaAttemptRepositoryPort,
+} from '../ports/mfa-attempt.repository.port.js';
+
+import type {
   MfaSecretProtectorPort,
 } from '../ports/mfa-secret-protector.port.js';
 
@@ -72,6 +76,11 @@ export interface CompleteLoginMfaOutput {
 export interface CompleteLoginMfaDependencies {
   readonly authChallenges: AuthChallengeRepositoryPort;
   readonly mfaMethods: MfaMethodRepositoryPort;
+  readonly mfaAttempts: MfaAttemptRepositoryPort;
+
+  readonly maxFailedMfaAttempts?: number;
+  readonly mfaLockoutMinutes?: number;
+
   readonly secretProtector: MfaSecretProtectorPort;
   readonly totpService: TotpServicePort;
   readonly users: UserRepositoryPort;
@@ -90,35 +99,71 @@ export interface CompleteLoginMfaDependencies {
 /**
  * Completa el segundo factor TOTP y establece una sesión.
  *
+ * Los fallos TOTP se cuentan por usuario, además del límite
+ * independiente que mantiene cada desafío.
+ *
  * Las llamadas a OpenBao y la verificación TOTP se realizan
  * antes de abrir la transacción SQL.
  *
- * La validación definitiva del desafío, la protección contra
- * replay, la creación de sesión, el refresh token y la auditoría
- * se realizan dentro de la misma transacción.
+ * La validación definitiva del desafío, el control de intentos,
+ * la protección contra replay, la creación de sesión,
+ * el refresh token y la auditoría se realizan dentro
+ * de la misma transacción.
  */
 export class CompleteLoginMfaUseCase {
+  private readonly maxFailedMfaAttempts: number;
+  private readonly mfaLockoutMinutes: number;
+
   public constructor(
     private readonly dependencies: CompleteLoginMfaDependencies,
   ) {
+    this.maxFailedMfaAttempts =
+      dependencies.maxFailedMfaAttempts ?? 5;
+
+    this.mfaLockoutMinutes =
+      dependencies.mfaLockoutMinutes ?? 15;
+
+    if (
+      !Number.isInteger(this.maxFailedMfaAttempts) ||
+      this.maxFailedMfaAttempts < 1 ||
+      this.maxFailedMfaAttempts > 20
+    ) {
+      throw new Error(
+        'El umbral de intentos MFA no es válido.',
+      );
+    }
+
+    if (
+      !Number.isInteger(this.mfaLockoutMinutes) ||
+      this.mfaLockoutMinutes < 1 ||
+      this.mfaLockoutMinutes > 1440
+    ) {
+      throw new Error(
+        'La duración del bloqueo MFA no es válida.',
+      );
+    }
+
     if (
       !Number.isInteger(dependencies.sessionTtlDays) ||
       dependencies.sessionTtlDays < 1 ||
       dependencies.sessionTtlDays > 365
     ) {
-      throw new Error('La duración de la sesión no es válida.');
+      throw new Error(
+        'La duración de la sesión no es válida.',
+      );
     }
 
-   if (
-  !Number.isInteger(dependencies.refreshTokenTtlDays) ||
-  dependencies.refreshTokenTtlDays < 1 ||
-  dependencies.refreshTokenTtlDays > dependencies.sessionTtlDays ||
-  dependencies.refreshTokenTtlDays > 90
-) {
-  throw new Error(
-    'La duración del refresh token debe ser positiva y no superar la duración de la sesión.',
-  );
-}
+    if (
+      !Number.isInteger(dependencies.refreshTokenTtlDays) ||
+      dependencies.refreshTokenTtlDays < 1 ||
+      dependencies.refreshTokenTtlDays >
+        dependencies.sessionTtlDays ||
+      dependencies.refreshTokenTtlDays > 90
+    ) {
+      throw new Error(
+        'La duración del refresh token debe ser positiva y no superar la duración de la sesión.',
+      );
+    }
   }
 
   public async execute(
@@ -141,7 +186,9 @@ export class CompleteLoginMfaUseCase {
       !mfaMethod ||
       mfaMethod.userId !== challenge.userId
     ) {
-      throw new InvalidAuthChallengeError('REQUIREMENT_NOT_MET');
+      throw new InvalidAuthChallengeError(
+        'REQUIREMENT_NOT_MET',
+      );
     }
 
     /*
@@ -184,12 +231,42 @@ export class CompleteLoginMfaUseCase {
         }
 
         /*
-         * Un código incorrecto sí incrementa los intentos.
+         * Consultamos el contador global del usuario dentro
+         * de la misma transacción que protege el desafío.
+         */
+        const mfaAttemptState =
+          await this.dependencies.mfaAttempts.findStateForUpdate(
+            lockedChallenge.userId,
+            context,
+          );
+
+        /*
+         * El bloqueo pertenece al usuario, no al challenge.
+         * Crear un desafío nuevo no reinicia ni evita este estado.
+         */
+        if (mfaAttemptState.isLocked) {
+          return {
+            satisfied: false,
+            countsAsFailedAttempt: false,
+          };
+        }
+
+        /*
+         * Un código incorrecto incrementa tanto el contador
+         * global del usuario como el contador específico
+         * del desafío.
          */
         if (
           !verification.accepted ||
           verification.timeStep === null
         ) {
+          await this.dependencies.mfaAttempts.registerFailure(
+            lockedChallenge.userId,
+            this.maxFailedMfaAttempts,
+            this.mfaLockoutMinutes,
+            context,
+          );
+
           return {
             satisfied: false,
             countsAsFailedAttempt: true,
@@ -239,6 +316,18 @@ export class CompleteLoginMfaUseCase {
         }
 
         /*
+         * Solo un TOTP válido, no reutilizado y perteneciente
+         * a un usuario elegible restablece el contador global.
+         *
+         * Si algo falla después, la transacción revierte
+         * también este restablecimiento.
+         */
+        await this.dependencies.mfaAttempts.resetAfterSuccess(
+          lockedChallenge.userId,
+          context,
+        );
+
+        /*
          * Los permisos efectivos se consultan en la misma
          * transacción que crea la sesión.
          */
@@ -256,14 +345,14 @@ export class CompleteLoginMfaUseCase {
 
         const sessionExpiresAtUtc = new Date(
           now +
-          this.dependencies.sessionTtlDays *
-          24 * 60 * 60 * 1000,
+            this.dependencies.sessionTtlDays *
+              24 * 60 * 60 * 1000,
         );
 
         const refreshTokenExpiresAtUtc = new Date(
           now +
-          this.dependencies.refreshTokenTtlDays *
-          24 * 60 * 60 * 1000,
+            this.dependencies.refreshTokenTtlDays *
+              24 * 60 * 60 * 1000,
         );
 
         /*
@@ -351,7 +440,9 @@ export class CompleteLoginMfaUseCase {
         challengeToken,
       );
     } catch {
-      throw new InvalidAuthChallengeError('MALFORMED_TOKEN');
+      throw new InvalidAuthChallengeError(
+        'MALFORMED_TOKEN',
+      );
     }
 
     const challenge =
@@ -371,8 +462,12 @@ export class CompleteLoginMfaUseCase {
       throw new InvalidAuthChallengeError('EXPIRED');
     }
 
-    if (challenge.failedAttempts >= challenge.maxAttempts) {
-      throw new InvalidAuthChallengeError('ATTEMPTS_EXCEEDED');
+    if (
+      challenge.failedAttempts >= challenge.maxAttempts
+    ) {
+      throw new InvalidAuthChallengeError(
+        'ATTEMPTS_EXCEEDED',
+      );
     }
 
     if (challenge.challengeType !== 'LOGIN_MFA') {

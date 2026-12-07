@@ -248,11 +248,20 @@ const accessTokenIssuer =
  *
  * Todos los adaptadores se inyectan mediante sus puertos.
  */
+
 const completeLoginMfa =
   mfaSecretProtector && accessTokenIssuer
     ? new CompleteLoginMfaUseCase({
         authChallenges: persistence.authChallenges,
         mfaMethods: persistence.mfaMethods,
+
+        // Protección persistente contra fuerza bruta MFA.
+        mfaAttempts: persistence.mfaAttempts,
+
+        // Política de seguridad MFA.
+        maxFailedMfaAttempts: 5,
+        mfaLockoutMinutes: 15,
+
         secretProtector: mfaSecretProtector,
         totpService,
         users: persistence.users,
@@ -269,6 +278,7 @@ const completeLoginMfa =
           config.jwt.refreshTokenTtlDays,
       })
     : null;
+
     /*
  * Renovación de sesiones.
  *
