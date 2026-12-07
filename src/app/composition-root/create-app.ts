@@ -145,19 +145,31 @@ export async function createApp(
         : false,
   });
 
+  
+  /**
+   * Liberación ordenada de recursos al cerrar Fastify.
+   *
+   * Se garantiza la liberación de Identity incluso si falla
+   * el cierre de SQL Server o Redis.
+   */
   app.addHook('onClose', async () => {
     try {
-      await database.close();
-    } finally {
-      if (redisClient) {
-        if (redisClient.status === 'ready') {
-          await redisClient.quit();
-        } else {
-          redisClient.disconnect();
+      try {
+        await database.close();
+      } finally {
+        if (redisClient) {
+          if (redisClient.status === 'ready') {
+            await redisClient.quit();
+          } else {
+            redisClient.disconnect();
+          }
         }
       }
+    } finally {
+      dependencies.identity?.close();
     }
   });
+
 
   try {
     registerErrorHandler(app);

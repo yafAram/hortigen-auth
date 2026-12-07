@@ -97,6 +97,12 @@ export interface IdentityHttpDependencies {
   readonly completeLoginMfa: CompleteLoginMfaUseCase | null;
   readonly sessions: UserSessionRepositoryPort;
   readonly logoutSession: LogoutSessionUseCase | null;
+    /**
+   * Libera los recursos de infraestructura del módulo Identity.
+   *
+   * Debe ejecutarse durante el apagado controlado de la API.
+   */
+  readonly close: () => void;
 }
 
 /**
@@ -340,5 +346,12 @@ const logoutSession = new LogoutSessionUseCase({
     refreshSession,
     logoutSession,
     webAllowedOrigins: config.webAllowedOrigins ?? [],
+ 
+    /**
+     * Detiene los servicios administrados por Identity.
+     */
+    close: () => {
+      mfaSecretProtector?.stop();
+    },
   };
 }
