@@ -299,15 +299,25 @@ export class MemoryAuthWorld {
   };
 
   public readonly sessionRevocation: SessionRevocationRepositoryPort = {
-    revokeAllForUser: async (
-      userId: string,
-      reason: SessionRevokeReason,
-    ): Promise<number> => {
-      this.state.revokedSessions.push({ userId, reason });
+  revokeAllForUser: async (
+    userId: string,
+    reason: SessionRevokeReason,
+  ): Promise<number> => {
+    this.state.revokedSessions.push({ userId, reason });
 
-      return 2;
-    },
-  };
+    return 2;
+  },
+
+  revokeSession: async (
+    _sessionId: string,
+    userId: string,
+    reason: SessionRevokeReason,
+  ): Promise<boolean> => {
+    this.state.revokedSessions.push({ userId, reason });
+
+    return true;
+  },
+};
 
   public readonly audit: SecurityAuditPort = {
     record: async (entry: SecurityAuditEntry): Promise<void> => {

@@ -5,6 +5,10 @@ import type {
 } from 'fastify';
 
 import {
+  InvalidSessionIdentityError,
+} from '../../application/use-cases/logout-session.use-case.js';
+
+import {
   InvalidRefreshTokenError,
 } from '../../application/use-cases/refresh-session.use-case.js';
 
@@ -272,6 +276,74 @@ export async function registerIdentityRoutes(
       }
     },
   );
+
+
+
+
+/*
+ * POST /api/v1/identity/session/logout
+ *
+ * Cierra exclusivamente la sesión del JWT autenticado.
+ *
+ * No recibe userId ni sessionId desde el cliente.
+ * La identidad procede de request.auth.
+ *
+ * Compatible con clientes web y móviles.
+ */
+app.post(
+  '/session/logout',
+  {
+    preHandler: [
+      app.security.authenticate,
+    ],
+  },
+  async (request, reply) => {
+    if (!dependencies.logoutSession) {
+      throw HttpError.serviceUnavailable();
+    }
+
+    const principal = request.auth;
+
+    if (!principal) {
+      throw HttpError.unauthorized();
+    }
+
+    try {
+      await dependencies.logoutSession.execute({
+        userId: principal.subject,
+        sessionId: principal.sessionId,
+      });
+
+      /*
+       * La ruta de la cookie debe coincidir exactamente
+       * con la utilizada durante el login y el refresh.
+       */
+      reply.header(
+        'Set-Cookie',
+        [
+          'hortigen_refresh=',
+          'Path=/api/v1/identity/session/refresh',
+          'HttpOnly',
+          'Secure',
+          'SameSite=Strict',
+          'Max-Age=0',
+          'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+        ].join('; '),
+      );
+
+      reply.header('Cache-Control', 'no-store');
+      reply.header('Pragma', 'no-cache');
+
+      return reply.code(204).send();
+    } catch (error) {
+      if (error instanceof InvalidSessionIdentityError) {
+        throw HttpError.unauthorized();
+      }
+
+      throw error;
+    }
+  },
+);
 
 
 

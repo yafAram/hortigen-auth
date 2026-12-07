@@ -5,6 +5,10 @@ import type {
   SqlServerConnection,
 } from '../../shared/infrastructure/database/sql-server-connection.js';
 
+import {
+  LogoutSessionUseCase,
+} from '../../modules/identity/application/use-cases/logout-session.use-case.js';
+
 import type {
   UserSessionRepositoryPort,
 } from '../../modules/identity/application/ports/user-session.repository.port.js';
@@ -92,6 +96,7 @@ export interface IdentityHttpDependencies {
   readonly startTotpEnrollment: StartTotpEnrollmentUseCase | null;
   readonly completeLoginMfa: CompleteLoginMfaUseCase | null;
   readonly sessions: UserSessionRepositoryPort;
+  readonly logoutSession: LogoutSessionUseCase | null;
 }
 
 /**
@@ -285,6 +290,19 @@ const refreshSession =
       })
     : null;
 
+
+  /*
+ * Cierre de sesión.
+ *
+ * No depende de OpenBao ni de la emisión de JWT:
+ * utiliza la identidad de la sesión autenticada.
+ */
+const logoutSession = new LogoutSessionUseCase({
+  sessionRevocation: persistence.sessionRevocation,
+  unitOfWork: persistence.unitOfWork,
+  audit: persistence.audit,
+});
+
   const startTotpEnrollment =
     mfaSecretProtector
       ? new StartTotpEnrollmentUseCase({
@@ -310,6 +328,7 @@ const refreshSession =
     completeLoginMfa,
     sessions: persistence.sessions,
     refreshSession,
+    logoutSession,
     webAllowedOrigins: config.webAllowedOrigins ?? [],
   };
 }

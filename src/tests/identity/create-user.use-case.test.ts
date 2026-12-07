@@ -176,6 +176,7 @@ describe('HORTIGEN | Create User HTTP Security', () => {
       verifyTotpEnrollment: null,
       completeLoginMfa: null,
       refreshSession: null,
+      logoutSession: null,
 webAllowedOrigins: [],
 
       sessions: {

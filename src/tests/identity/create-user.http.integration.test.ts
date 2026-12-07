@@ -169,6 +169,7 @@ const identity: IdentityHttpDependencies = {
   completeLoginMfa: null,
   refreshSession: null,
 webAllowedOrigins: [],
+  logoutSession: null,
   sessions: {
   create: async () => undefined,
 
