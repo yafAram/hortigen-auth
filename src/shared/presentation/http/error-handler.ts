@@ -25,6 +25,9 @@ function getHttpStatusCode(error: unknown): number {
   return 500;
 }
 
+/**
+ * Construye respuestas públicas sin revelar información interna.
+ */
 function getSafeErrorResponse(
   error: unknown,
   statusCode: number,
@@ -39,35 +42,47 @@ function getSafeErrorResponse(
     };
   }
 
-  if (statusCode === 400) {
-    return {
-      error: 'Bad Request',
-      message: 'La solicitud no es válida.',
-    };
-  }
+  switch (statusCode) {
+    case 400:
+      return {
+        error: 'Bad Request',
+        message: 'La solicitud no es válida.',
+      };
 
-  if (statusCode === 404) {
-    return {
-      error: 'Not Found',
-      message: 'El recurso solicitado no existe.',
-    };
-  }
+    case 404:
+      return {
+        error: 'Not Found',
+        message: 'El recurso solicitado no existe.',
+      };
 
-  if (statusCode === 413) {
-    return {
-      error: 'Payload Too Large',
-      message: 'El contenido de la solicitud es demasiado grande.',
-    };
-  }
+    case 413:
+      return {
+        error: 'Payload Too Large',
+        message: 'El contenido de la solicitud es demasiado grande.',
+      };
 
-  return {
-    error: 'Internal Server Error',
-    message: 'Ocurrió un error interno.',
-  };
+    case 429:
+      return {
+        error: 'Too Many Requests',
+        message: 'Demasiadas solicitudes. Inténtalo más tarde.',
+      };
+
+    default:
+      return {
+        error: 'Internal Server Error',
+        message: 'Ocurrió un error interno.',
+      };
+  }
 }
 
 /**
- * Centraliza el tratamiento de errores HTTP.
+ * Registra el manejador centralizado de errores HTTP.
+ *
+ * Responsabilidades:
+ * - Determinar el estado HTTP.
+ * - Evitar filtrar información interna.
+ * - Registrar errores en los logs.
+ * - Mantener un contrato de respuesta uniforme.
  */
 export function registerErrorHandler(
   app: FastifyInstance,
@@ -93,7 +108,10 @@ export function registerErrorHandler(
       );
     }
 
-    const response = getSafeErrorResponse(error, statusCode);
+    const response = getSafeErrorResponse(
+      error,
+      statusCode,
+    );
 
     return reply.code(statusCode).send({
       ...response,

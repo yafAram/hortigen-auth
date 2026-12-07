@@ -135,17 +135,18 @@ export class SqlServerRefreshTokenRepository
       SET NOCOUNT ON;
 
       DECLARE
-        @RefreshTokenId uniqueidentifier,
-        @SessionId uniqueidentifier,
-        @FamilyId uniqueidentifier,
-        @UserId uniqueidentifier,
-        @ConsumedAtUtc datetime2(3),
-        @RevokedAtUtc datetime2(3),
-        @ExpiresAtUtc datetime2(3),
-        @SessionExpiresAtUtc datetime2(3),
-        @SessionActive bit,
-        @NewRefreshExpiresAtUtc datetime2(3),
-        @Now datetime2(3) = SYSUTCDATETIME();
+  @RefreshTokenId uniqueidentifier,
+  @SessionId uniqueidentifier,
+  @FamilyId uniqueidentifier,
+  @UserId uniqueidentifier,
+  @UserStatus varchar(40),
+  @ConsumedAtUtc datetime2(3),
+  @RevokedAtUtc datetime2(3),
+  @ExpiresAtUtc datetime2(3),
+  @SessionExpiresAtUtc datetime2(3),
+  @SessionActive bit,
+  @NewRefreshExpiresAtUtc datetime2(3),
+  @Now datetime2(3) = SYSUTCDATETIME();
 
       /*
        * Bloquea el refresh token para serializar
@@ -167,6 +168,7 @@ export class SqlServerRefreshTokenRepository
         SELECT 'INVALID' AS [Status];
         RETURN;
       END;
+      
 
       /*
        * Un token consumido que vuelve a presentarse
@@ -229,6 +231,44 @@ export class SqlServerRefreshTokenRepository
         SELECT 'INVALID' AS [Status];
         RETURN;
       END;
+
+      /*
+ * Comprueba el estado actual del usuario.
+ *
+ * UPDLOCK + HOLDLOCK mantienen el bloqueo de la fila
+ * durante la transacción para evitar validar un estado
+ * que cambie concurrentemente.
+ *
+ * Solo los usuarios ACTIVE pueden renovar sesiones.
+ */
+SELECT
+  @UserStatus = u.[Status]
+FROM [identity].[Users] AS u
+  WITH (UPDLOCK, HOLDLOCK)
+WHERE u.[UserId] = @UserId;
+
+IF ISNULL(@UserStatus, '') <> 'ACTIVE'
+BEGIN
+  /*
+   * La cuenta ya no está autorizada.
+   * Revocamos todos los refresh tokens de su familia
+   * y la sesión asociada.
+   */
+  UPDATE [identity].[RefreshTokens]
+  SET [RevokedAtUtc] = @Now
+  WHERE [FamilyId] = @FamilyId
+    AND [RevokedAtUtc] IS NULL;
+
+  UPDATE [identity].[UserSessions]
+  SET
+    [RevokedAtUtc] = @Now,
+    [RevokeReason] = 'USER_INACTIVE'
+  WHERE [SessionId] = @SessionId
+    AND [RevokedAtUtc] IS NULL;
+
+  SELECT 'INVALID' AS [Status];
+  RETURN;
+END;
 
       /*
        * La expiración del nuevo refresh token nunca
