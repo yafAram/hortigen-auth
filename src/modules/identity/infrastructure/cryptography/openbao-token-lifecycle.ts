@@ -11,19 +11,18 @@ export interface OpenBaoTokenLifecycleConfig {
 }
 
 /**
- * Estructura mínima de la respuesta de renovación.
+ * Límites defensivos de comunicación.
  */
-interface TokenRenewalResponse {
-  readonly auth?: {
-    readonly lease_duration?: number;
-    readonly renewable?: boolean;
-  };
-}
+const MAX_TOKEN_LENGTH = 8192;
+const MAX_RESPONSE_BYTES = 16 * 1024;
+const MAX_RETRY_DELAY_MS = 30_000;
+const MIN_RENEWAL_DELAY_MS = 1000;
 
 /**
  * Error genérico del ciclo de vida del token.
  *
- * No expone credenciales ni respuestas internas de OpenBao.
+ * No expone credenciales, respuestas HTTP ni información
+ * interna del servidor OpenBao.
  */
 export class OpenBaoTokenLifecycleError extends Error {
   public constructor() {
@@ -32,33 +31,37 @@ export class OpenBaoTokenLifecycleError extends Error {
   }
 }
 
-const MAX_TOKEN_LENGTH = 8192;
-const MAX_RESPONSE_BYTES = 16 * 1024;
-const MAX_RETRY_DELAY_MS = 30_000;
-
 /**
- * Administra la credencial de servicio de OpenBao.
+ * Administra la autenticación de servicio con OpenBao.
  *
  * Responsabilidades:
  * - Leer el token desde un archivo protegido.
- * - Validar su configuración.
- * - Renovar el token mediante renew-self.
+ * - Validar la configuración de conexión.
+ * - Renovar el token mediante auth/token/renew-self.
  * - Programar renovaciones antes de su expiración.
  * - Reintentar renovaciones fallidas mientras el token siga vigente.
- * - Evitar renovaciones concurrentes.
- * - Detener correctamente los recursos temporizados.
+ * - Evitar inicializaciones y renovaciones concurrentes.
+ * - Cancelar solicitudes pendientes durante el apagado.
+ * - Liberar los recursos temporizados.
  *
- * El token no se registra ni se expone mediante propiedades públicas.
+ * El token nunca se registra ni se expone mediante
+ * propiedades públicas.
  */
 export class OpenBaoTokenLifecycle {
   private renewalTimer:
     ReturnType<typeof setTimeout> | null = null;
+
+  private renewalAbortController: AbortController | null = null;
+
+  private startPromise: Promise<void> | null = null;
 
   private token: string;
 
   private expiresAt = 0;
 
   private started = false;
+
+  private stopped = false;
 
   private renewalInProgress = false;
 
@@ -72,10 +75,24 @@ export class OpenBaoTokenLifecycle {
 
   /**
    * Crea el administrador y carga el token inicial.
+   *
+   * La renovación no comienza automáticamente.
    */
   public static async create(
     config: OpenBaoTokenLifecycleConfig,
   ): Promise<OpenBaoTokenLifecycle> {
+    if (
+      typeof config.address !== 'string' ||
+      typeof config.tokenFile !== 'string' ||
+      !Number.isInteger(config.timeoutMs) ||
+      config.timeoutMs < 1000 ||
+      config.timeoutMs > 120000 ||
+      config.tokenFile.trim().length === 0 ||
+      config.address.trim() !== config.address
+    ) {
+      throw new OpenBaoTokenLifecycleError();
+    }
+
     let parsedAddress: URL;
 
     try {
@@ -90,11 +107,7 @@ export class OpenBaoTokenLifecycle {
       parsedAddress.password.length > 0 ||
       parsedAddress.search.length > 0 ||
       parsedAddress.hash.length > 0 ||
-      parsedAddress.pathname !== '/' ||
-      config.tokenFile.trim().length === 0 ||
-      !Number.isInteger(config.timeoutMs) ||
-      config.timeoutMs < 1000 ||
-      config.timeoutMs > 120000
+      parsedAddress.pathname !== '/'
     ) {
       throw new OpenBaoTokenLifecycleError();
     }
@@ -127,24 +140,64 @@ export class OpenBaoTokenLifecycle {
   /**
    * Inicia el ciclo de renovación.
    *
-   * La aplicación no debe utilizar este administrador
-   * hasta que la renovación inicial haya sido validada.
+   * Las llamadas concurrentes comparten la misma
+   * inicialización y no producen renovaciones duplicadas.
    */
-  public async start(): Promise<void> {
-    if (this.started) {
-      return;
+  public start(): Promise<void> {
+    if (this.stopped) {
+      return Promise.reject(
+        new OpenBaoTokenLifecycleError(),
+      );
     }
 
-    const leaseDuration = await this.renewToken();
+    if (this.started) {
+      return Promise.resolve();
+    }
 
-    this.expiresAt =
-      Date.now() + leaseDuration * 1000;
+    if (this.startPromise !== null) {
+      return this.startPromise;
+    }
 
-    this.started = true;
+    const operation = this.initialize();
 
-    this.scheduleRenewal(
-      Math.max(1000, Math.floor(leaseDuration * 500)),
-    );
+    const trackedOperation = operation.finally(() => {
+      if (this.startPromise === trackedOperation) {
+        this.startPromise = null;
+      }
+    });
+
+    this.startPromise = trackedOperation;
+
+    return trackedOperation;
+  }
+
+  /**
+   * Completa la inicialización y programa la primera renovación.
+   */
+  private async initialize(): Promise<void> {
+    try {
+      const leaseDuration = await this.renewToken();
+
+      // Evita reactivar el servicio si stop() fue llamado
+      // mientras la renovación inicial estaba pendiente.
+      if (this.stopped) {
+        throw new OpenBaoTokenLifecycleError();
+      }
+
+      this.expiresAt =
+        Date.now() + leaseDuration * 1000;
+
+      this.started = true;
+
+      this.scheduleRenewal(
+        this.calculateRenewalDelay(leaseDuration),
+      );
+    } catch {
+      this.started = false;
+      this.expiresAt = 0;
+
+      throw new OpenBaoTokenLifecycleError();
+    }
   }
 
   /**
@@ -153,6 +206,7 @@ export class OpenBaoTokenLifecycle {
   public getToken(): string {
     if (
       !this.started ||
+      this.stopped ||
       Date.now() >= this.expiresAt
     ) {
       throw new OpenBaoTokenLifecycleError();
@@ -162,31 +216,61 @@ export class OpenBaoTokenLifecycle {
   }
 
   /**
-   * Detiene las renovaciones programadas.
+   * Detiene definitivamente el ciclo de vida.
+   *
+   * La operación es idempotente.
+   *
+   * También invalida la credencial en memoria y cancela
+   * cualquier solicitud de renovación pendiente.
    */
   public stop(): void {
+    if (this.stopped) {
+      return;
+    }
+
+    this.stopped = true;
     this.started = false;
+    this.expiresAt = 0;
 
     if (this.renewalTimer !== null) {
       clearTimeout(this.renewalTimer);
       this.renewalTimer = null;
     }
+
+    if (this.renewalAbortController !== null) {
+      this.renewalAbortController.abort();
+      this.renewalAbortController = null;
+    }
+
+    this.token = '';
   }
 
   /**
    * Renueva el token autenticado.
    *
-   * OpenBao mantiene la identidad del token durante
-   * renew-self; no se reemplaza la credencial local.
+   * OpenBao conserva la identidad del token durante renew-self.
+   * La credencial local no necesita ser reemplazada.
    */
   private async renewToken(): Promise<number> {
-    if (this.renewalInProgress) {
+    if (
+      this.stopped ||
+      this.renewalInProgress
+    ) {
       throw new OpenBaoTokenLifecycleError();
     }
 
     this.renewalInProgress = true;
 
+    const abortController = new AbortController();
+
+    this.renewalAbortController = abortController;
+
     try {
+      const signal = AbortSignal.any([
+        AbortSignal.timeout(this.timeoutMs),
+        abortController.signal,
+      ]);
+
       const response = await fetch(
         `${this.address}/v1/auth/token/renew-self`,
         {
@@ -197,7 +281,7 @@ export class OpenBaoTokenLifecycle {
             'x-vault-token': this.token,
           },
           body: '{}',
-          signal: AbortSignal.timeout(this.timeoutMs),
+          signal,
           redirect: 'error',
           cache: 'no-store',
         },
@@ -232,48 +316,116 @@ export class OpenBaoTokenLifecycle {
         }
       }
 
-      const rawBody = await response.text();
+      const result = await this.readJsonResponse(response);
 
       if (
-        Buffer.byteLength(rawBody, 'utf8') >
-        MAX_RESPONSE_BYTES
+        typeof result !== 'object' ||
+        result === null ||
+        !('auth' in result) ||
+        typeof result.auth !== 'object' ||
+        result.auth === null
       ) {
         throw new OpenBaoTokenLifecycleError();
       }
 
-      let result: TokenRenewalResponse;
-
-      try {
-        result = JSON.parse(rawBody) as TokenRenewalResponse;
-      } catch {
-        throw new OpenBaoTokenLifecycleError();
-      }
-
-      const leaseDuration =
-        result.auth?.lease_duration;
+      const auth = result.auth;
 
       if (
-        result.auth?.renewable !== true ||
-        typeof leaseDuration !== 'number' ||
-        !Number.isSafeInteger(leaseDuration) ||
-        leaseDuration <= 0
+        !('renewable' in auth) ||
+        auth.renewable !== true ||
+        !('lease_duration' in auth) ||
+        typeof auth.lease_duration !== 'number' ||
+        !Number.isSafeInteger(auth.lease_duration) ||
+        auth.lease_duration <= 0
       ) {
         throw new OpenBaoTokenLifecycleError();
       }
 
-      return leaseDuration;
+      return auth.lease_duration;
     } catch {
       throw new OpenBaoTokenLifecycleError();
     } finally {
       this.renewalInProgress = false;
+
+      if (
+        this.renewalAbortController === abortController
+      ) {
+        this.renewalAbortController = null;
+      }
     }
+  }
+
+  /**
+   * Lee una respuesta JSON con límite estricto de memoria.
+   *
+   * No utiliza response.text(), porque esa operación carga
+   * el cuerpo completo antes de poder comprobar su tamaño.
+   */
+  private async readJsonResponse(
+    response: Response,
+  ): Promise<unknown> {
+    if (response.body === null) {
+      throw new OpenBaoTokenLifecycleError();
+    }
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+
+    let totalBytes = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+
+        if (done) {
+          break;
+        }
+
+        totalBytes += value.byteLength;
+
+        if (totalBytes > MAX_RESPONSE_BYTES) {
+          await reader.cancel().catch(() => undefined);
+
+          throw new OpenBaoTokenLifecycleError();
+        }
+
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const rawBody = Buffer
+      .concat(chunks, totalBytes)
+      .toString('utf8');
+
+    try {
+      return JSON.parse(rawBody) as unknown;
+    } catch {
+      throw new OpenBaoTokenLifecycleError();
+    }
+  }
+
+  /**
+   * Calcula la renovación al 50 % del tiempo concedido.
+   */
+  private calculateRenewalDelay(
+    leaseDuration: number,
+  ): number {
+    return Math.max(
+      MIN_RENEWAL_DELAY_MS,
+      Math.floor(leaseDuration * 500),
+    );
   }
 
   /**
    * Programa la siguiente renovación.
    */
   private scheduleRenewal(delayMs: number): void {
-    if (!this.started) {
+    if (
+      !this.started ||
+      this.stopped
+    ) {
       return;
     }
 
@@ -291,17 +443,26 @@ export class OpenBaoTokenLifecycle {
   }
 
   /**
-   * Ejecuta la renovación y aplica reintentos controlados.
+   * Ejecuta una renovación programada.
+   *
+   * Si falla, reintenta mientras el token conserve
+   * suficiente tiempo de vigencia.
    */
   private async executeScheduledRenewal(): Promise<void> {
-    if (!this.started) {
+    if (
+      !this.started ||
+      this.stopped
+    ) {
       return;
     }
 
     try {
       const leaseDuration = await this.renewToken();
 
-      if (!this.started) {
+      if (
+        !this.started ||
+        this.stopped
+      ) {
         return;
       }
 
@@ -309,21 +470,26 @@ export class OpenBaoTokenLifecycle {
         Date.now() + leaseDuration * 1000;
 
       this.scheduleRenewal(
-        Math.max(1000, Math.floor(leaseDuration * 500)),
+        this.calculateRenewalDelay(leaseDuration),
       );
     } catch {
-      if (!this.started) {
+      if (
+        !this.started ||
+        this.stopped
+      ) {
         return;
       }
 
       const remainingMs = this.expiresAt - Date.now();
 
-      if (remainingMs <= 1000) {
+      if (remainingMs <= MIN_RENEWAL_DELAY_MS) {
+        // El token está demasiado cerca de expirar.
+        // No se programan reintentos fuera de su vigencia.
         return;
       }
 
       const retryDelay = Math.max(
-        1000,
+        MIN_RENEWAL_DELAY_MS,
         Math.min(
           MAX_RETRY_DELAY_MS,
           Math.floor(remainingMs / 4),

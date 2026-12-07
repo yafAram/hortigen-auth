@@ -91,6 +91,7 @@ async function createHarness(executor: ChangePasswordExecutor) {
     verifyTotpEnrollment: null,
     mfaSecretProtector: null,
     startTotpEnrollment: null,
+    close: () => undefined,
   } as unknown as IdentityHttpDependencies;
 
   return createApp({

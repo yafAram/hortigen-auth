@@ -101,6 +101,7 @@ async function createHarness(
     verifyTotpEnrollment: null,
     mfaSecretProtector: null,
     startTotpEnrollment: null,
+    close: () => undefined,
   } as unknown as IdentityHttpDependencies;
 
   const app = await createApp({

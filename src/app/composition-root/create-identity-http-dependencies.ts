@@ -147,6 +147,7 @@ export async function createIdentityHttpDependencies(
           timeoutMs: config.openBao.timeoutMs,
         })
       : null;
+        try {
 
   /*
    * Creación de usuarios.
@@ -334,24 +335,29 @@ const logoutSession = new LogoutSessionUseCase({
         })
       : null;
 
-  return {
-    createUser,
-    login,
-    changePassword,
-    verifyTotpEnrollment,
-    mfaSecretProtector,
-    startTotpEnrollment,
-    completeLoginMfa,
-    sessions: persistence.sessions,
-    refreshSession,
-    logoutSession,
-    webAllowedOrigins: config.webAllowedOrigins ?? [],
- 
-    /**
-     * Detiene los servicios administrados por Identity.
-     */
-    close: () => {
-      mfaSecretProtector?.stop();
-    },
-  };
+      return {
+      createUser,
+      login,
+      changePassword,
+      verifyTotpEnrollment,
+      mfaSecretProtector,
+      startTotpEnrollment,
+      completeLoginMfa,
+      sessions: persistence.sessions,
+      refreshSession,
+      logoutSession,
+      webAllowedOrigins: config.webAllowedOrigins ?? [],
+
+      /**
+       * Detiene los servicios administrados por Identity.
+       */
+      close: () => {
+        mfaSecretProtector?.stop();
+      },
+    };
+  } catch (error) {
+    // Evita dejar activo el ciclo de renovación si falla la composición.
+    mfaSecretProtector?.stop();
+    throw error;
+  }
 }

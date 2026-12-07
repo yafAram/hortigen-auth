@@ -4,6 +4,10 @@ import { randomUUID } from 'node:crypto';
 import rateLimit from '@fastify/rate-limit';
 import { Redis } from 'ioredis';
 
+import {
+  createAppResourceShutdown,
+} from './app-resource-shutdown.js';
+
 import type {
   UserSessionRepositoryPort,
 } from '../../modules/identity/application/ports/user-session.repository.port.js';
@@ -152,23 +156,29 @@ export async function createApp(
    * Se garantiza la liberación de Identity incluso si falla
    * el cierre de SQL Server o Redis.
    */
-  app.addHook('onClose', async () => {
-    try {
-      try {
-        await database.close();
-      } finally {
-        if (redisClient) {
-          if (redisClient.status === 'ready') {
-            await redisClient.quit();
-          } else {
-            redisClient.disconnect();
-          }
-        }
+  app.addHook(
+  'onClose',
+  createAppResourceShutdown({
+    closeDatabase: () => database.close(),
+
+    closeRateLimitStore: async () => {
+      if (!redisClient) {
+        return;
       }
-    } finally {
+
+      if (redisClient.status === 'ready') {
+        await redisClient.quit();
+        return;
+      }
+
+      redisClient.disconnect();
+    },
+
+    closeIdentity: () => {
       dependencies.identity?.close();
-    }
-  });
+    },
+  }),
+);
 
 
   try {
