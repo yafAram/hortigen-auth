@@ -83,8 +83,8 @@ export class OpenBaoTransitSecretProtector
   /**
    * Construye el adaptador e inicia el ciclo de vida del token.
    *
-   * La inicialización valida que OpenBao acepte la renovación
-   * del token antes de permitir operaciones criptográficas.
+   * Valida toda la configuración antes de acceder al archivo
+   * de credenciales o iniciar las renovaciones.
    */
   public static async create(
     config: OpenBaoTransitConfig,
@@ -99,26 +99,50 @@ export class OpenBaoTransitSecretProtector
       throw new OpenBaoConfigurationError();
     }
 
-    const tokenLifecycle = await OpenBaoTokenLifecycle.create({
-      address: config.address,
-      tokenFile: config.tokenFile,
-      timeoutMs: config.timeoutMs,
-    });
+    // Validar HTTPS antes de inicializar el ciclo de vida.
+    let parsedAddress: URL;
 
+    try {
+      if (
+        config.address.trim() !== config.address
+      ) {
+        throw new Error();
+      }
+
+      parsedAddress = new URL(config.address);
+    } catch {
+      throw new OpenBaoConfigurationError();
+    }
+
+    if (
+      parsedAddress.protocol !== 'https:' ||
+      parsedAddress.username.length > 0 ||
+      parsedAddress.password.length > 0 ||
+      parsedAddress.search.length > 0 ||
+      parsedAddress.hash.length > 0 ||
+      parsedAddress.pathname !== '/'
+    ) {
+      throw new OpenBaoConfigurationError();
+    }
+
+    let tokenLifecycle: OpenBaoTokenLifecycle;
+
+    try {
+      tokenLifecycle = await OpenBaoTokenLifecycle.create({
+        address: parsedAddress.origin,
+        tokenFile: config.tokenFile,
+        timeoutMs: config.timeoutMs,
+      });
+    } catch {
+      throw new OpenBaoUnavailableError();
+    }
+
+    // No habilitar Transit hasta validar la renovación inicial.
     try {
       await tokenLifecycle.start();
     } catch {
       tokenLifecycle.stop();
       throw new OpenBaoUnavailableError();
-    }
-
-    let parsedAddress: URL;
-
-    try {
-      parsedAddress = new URL(config.address);
-    } catch {
-      tokenLifecycle.stop();
-      throw new OpenBaoConfigurationError();
     }
 
     return new OpenBaoTransitSecretProtector(

@@ -192,8 +192,9 @@ webAllowedOrigins: [],
           );
         },
       } as IdentityHttpDependencies['sessions'],
+    close: () => undefined,
     };
-
+    
     app = await createApp({
       config,
       identity,

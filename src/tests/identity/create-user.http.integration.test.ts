@@ -183,6 +183,7 @@ webAllowedOrigins: [],
     );
   },
 } as IdentityHttpDependencies['sessions'],
+  close: () => undefined,
 
 };
 
