@@ -264,6 +264,7 @@ const completeLoginMfa =
 
         // Protección persistente contra fuerza bruta MFA.
         mfaAttempts: persistence.mfaAttempts,
+        userStatus: persistence.userStatus,
 
         // Política de seguridad MFA.
         maxFailedMfaAttempts: 5,

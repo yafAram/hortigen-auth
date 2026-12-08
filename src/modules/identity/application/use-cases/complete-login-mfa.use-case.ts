@@ -2,6 +2,10 @@
 import { randomUUID } from 'node:crypto';
 
 import type {
+  UserStatusRepositoryPort,
+} from '../ports/user-status.repository.port.js';
+
+import type {
   AuthChallengeRecord,
   AuthChallengeRepositoryPort,
 } from '../ports/auth-challenge.repository.port.js';
@@ -71,6 +75,7 @@ export interface CompleteLoginMfaOutput {
   readonly accessTokenExpiresAtUtc: Date;
   readonly refreshToken: string;
   readonly refreshTokenExpiresAtUtc: Date;
+  
 }
 
 export interface CompleteLoginMfaDependencies {
@@ -94,6 +99,7 @@ export interface CompleteLoginMfaDependencies {
   readonly audit: SecurityAuditPort;
   readonly sessionTtlDays: number;
   readonly refreshTokenTtlDays: number;
+  readonly userStatus: UserStatusRepositoryPort;
 }
 
 /**
@@ -285,10 +291,7 @@ export class CompleteLoginMfaUseCase {
 
         if (
           !user ||
-          (
-            user.status !== 'MFA_VERIFIED' &&
-            user.status !== 'ACTIVE'
-          )
+          (user.status !== 'MFA_VERIFIED' && user.status !== 'ACTIVE')
         ) {
           return {
             satisfied: false,
@@ -297,8 +300,9 @@ export class CompleteLoginMfaUseCase {
         }
 
         /*
-         * SQL Server impide aceptar el mismo intervalo TOTP
-         * dos veces, incluso ante solicitudes concurrentes.
+         * Primero reservamos atómicamente el intervalo TOTP.
+         * Esta operación debe ocurrir ANTES de activar al usuario,
+         * para impedir que un código reutilizado active la cuenta.
          */
         const acceptedStep =
           await this.dependencies.mfaMethods.updateLastAcceptedTotpStep(
@@ -313,6 +317,45 @@ export class CompleteLoginMfaUseCase {
             satisfied: false,
             countsAsFailedAttempt: false,
           };
+        }
+
+        /*
+         * Activamos la cuenta únicamente después de confirmar que
+         * el intervalo TOTP es válido y no ha sido utilizado.
+         * Esta transición comparte la transacción SQL de la sesión.
+         */
+        if (user.status === 'MFA_VERIFIED') {
+          const activated =
+            await this.dependencies.userStatus.transitionStatus(
+              user.id,
+              'MFA_VERIFIED',
+              'ACTIVE',
+              context,
+            );
+
+          if (!activated) {
+            return {
+              satisfied: false,
+              countsAsFailedAttempt: false,
+            };
+          }
+
+          await this.dependencies.audit.record(
+            {
+              actorUserId: user.id,
+              eventType: 'IDENTITY.USER_ACTIVATED',
+              resourceType: 'USER',
+              resourceId: user.id,
+              result: 'SUCCESS',
+              correlationId,
+              metadata: {
+                previousStatus: 'MFA_VERIFIED',
+                resultingStatus: 'ACTIVE',
+                activationReason: 'FIRST_SUCCESSFUL_MFA_LOGIN',
+              },
+            },
+            context,
+          );
         }
 
         /*
