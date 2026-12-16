@@ -28,10 +28,15 @@ import {
 } from '../../shared/infrastructure/cryptography/rs256-jwt-token-verifier.js';
 
 import { createSecurityGuards } from '../../shared/presentation/http/authentication-guard.js';
+import { registerCors } from '../../shared/presentation/http/cors.js';
 import { registerErrorHandler } from '../../shared/presentation/http/error-handler.js';
 
 import { registerHealthRoutes } from '../../modules/health/presentation/health.routes.js';
 import { registerIdentityRoutes } from '../../modules/identity/presentation/http/identity.routes.js';
+import { registerUserAdminRoutes } from '../../modules/identity/presentation/http/user-admin.routes.js';
+import { registerAccessRoutes } from '../../modules/access/presentation/http/access.routes.js';
+import { registerOrganizationRoutes } from '../../modules/organization/presentation/http/organization.routes.js';
+import type { AdministrationDependencies } from './create-administration-dependencies.js';
 
 export interface DatabaseHealthPort {
   ping(): Promise<boolean>;
@@ -42,6 +47,8 @@ export interface AppDependencies {
   readonly config: AppConfig;
   readonly database?: DatabaseHealthPort;
   readonly identity?: IdentityHttpDependencies;
+  /** Usuarios, roles y organización. Requiere la migración 006. */
+  readonly administration?: AdministrationDependencies;
     /**
    * Permite inyectar el repositorio de sesiones cuando la
    * aplicación se compone sin registrar el módulo Identity.
@@ -183,6 +190,7 @@ export async function createApp(
 
   try {
     registerErrorHandler(app);
+    registerCors(app, config.webAllowedOrigins ?? [], config.nodeEnv);
 
     const tokenVerifier =
       config.jwt.publicKey.trim().length > 0
@@ -289,13 +297,30 @@ app.decorate(
             }),
           });
 
-          await registerIdentityRoutes(
-            scope,
-            identityDependencies,
-          );
+          // Los módulos comparten el límite de solicitudes de este ámbito.
+          const administration = dependencies.administration;
+
+          await scope.register(async (identity) => {
+            await registerIdentityRoutes(identity, identityDependencies);
+
+            if (administration) {
+              await registerUserAdminRoutes(identity, administration.users);
+            }
+          }, { prefix: '/identity' });
+
+          if (administration) {
+            await scope.register(
+              async (access) => registerAccessRoutes(access, administration.access),
+              { prefix: '/access' },
+            );
+            await scope.register(
+              async (organization) => registerOrganizationRoutes(organization, administration.organization),
+              { prefix: '/organization' },
+            );
+          }
         },
         {
-          prefix: '/api/v1/identity',
+          prefix: '/api/v1',
         },
       );
     }
