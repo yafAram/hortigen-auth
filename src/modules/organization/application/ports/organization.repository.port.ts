@@ -1,3 +1,4 @@
+import type { AccessScope } from '../../../../shared/application/ports/access-policy.port.js';
 import type { TransactionContext } from '../../../../shared/application/ports/transaction-context.port.js';
 import type { Area, Position, Section, UnitChanges } from '../../domain/organization.js';
 
@@ -22,13 +23,18 @@ export interface OrganizationAssignment {
   readonly position: Position;
 }
 
-export interface OrganizationAssignmentPort {
+/** Puerto segregado de solo lectura para verificar pertenencia activa al área. */
+export interface ActiveAreaLookupPort {
+  findActive(userId: string, context: TransactionContext): Promise<Pick<OrganizationAssignment, 'areaId'> | null>;
+}
+
+export interface OrganizationAssignmentPort extends ActiveAreaLookupPort {
   findActive(userId: string, context: TransactionContext): Promise<OrganizationAssignment | null>;
   create(assignment: OrganizationAssignment, actorUserId: string, context: TransactionContext): Promise<void>;
   end(userId: string, actorUserId: string, context: TransactionContext): Promise<void>;
   listMembers(
     areaId: string,
-    scopeRootUserId: string | null,
+    scope: AccessScope,
     context: TransactionContext,
   ): Promise<(OrganizationAssignment & { displayName: string; email: string })[]>;
 }

@@ -95,7 +95,7 @@ export class ManageUserAssignmentUseCase {
       if (!await this.deps.structure.findArea(areaId, context)) {
         throw new DomainError('NOT_FOUND', 'Área no encontrada.');
       }
-      return this.deps.assignments.listMembers(areaId, actor.isRoot ? null : actorUserId, context);
+      return this.deps.assignments.listMembers(areaId, this.deps.policy.resolveReadScope(actor), context);
     });
   }
 }

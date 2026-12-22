@@ -7,6 +7,8 @@ import type {
 } from '../../application/ports/organization.repository.port.js';
 import type { Area, Section, UnitChanges } from '../../domain/organization.js';
 
+import type { AccessScope } from '../../../../shared/application/ports/access-policy.port.js';
+
 const id = (value: string | null) => [sql.UniqueIdentifier, value] as const;
 const COLUMNS = `[AreaId] AS [areaId], [Code] AS [code], [Name] AS [name],
   [Description] AS [description], [IsActive] AS [isActive]`;
@@ -101,15 +103,29 @@ export class SqlServerOrganizationRepository implements OrganizationStructurePor
       WHERE [UserId] = @userId AND [EndedAtUtc] IS NULL;`, { userId: id(userId), actor: id(actorUserId) });
   }
 
-  public listMembers(areaId: string, scopeRootUserId: string | null, context: TransactionContext) {
+public listMembers(areaId: string, scope: AccessScope, context: TransactionContext) {
+    const scopeRootUserId = scope.kind === 'GLOBAL' ? null : scope.actorUserId;
+    const includeSameArea = scope.kind === 'HIERARCHY_OR_SAME_AREA';
+
     return runSql<OrganizationAssignment & { displayName: string; email: string }>(context, `
       SELECT ${ASSIGNMENT}, u.[DisplayName] AS [displayName], u.[Email] AS [email]
       FROM [organization].[UserAssignments] o
       JOIN [identity].[Users] u ON u.[UserId] = o.[UserId]
       WHERE o.[AreaId] = @areaId AND o.[EndedAtUtc] IS NULL
-        AND (@scope IS NULL OR EXISTS (SELECT 1 FROM [access].[UserHierarchy] h
-             WHERE h.[AncestorUserId] = @scope AND h.[DescendantUserId] = o.[UserId]))
-      ORDER BY u.[DisplayName];`, { areaId: id(areaId), scope: id(scopeRootUserId) });
+        AND (
+          @scope IS NULL
+          OR EXISTS (SELECT 1 FROM [access].[UserHierarchy] h
+               WHERE h.[AncestorUserId] = @scope AND h.[DescendantUserId] = o.[UserId])
+          OR (@includeSameArea = 1 AND EXISTS (SELECT 1 FROM [organization].[UserAssignments] actorOrg
+               WHERE actorOrg.[UserId] = @scope
+                 AND actorOrg.[AreaId] = o.[AreaId]
+                 AND actorOrg.[EndedAtUtc] IS NULL))
+        )
+      ORDER BY u.[DisplayName];`, {
+      areaId: id(areaId),
+      scope: id(scopeRootUserId),
+      includeSameArea: [sql.Bit, includeSameArea],
+    });
   }
 
   private async update(

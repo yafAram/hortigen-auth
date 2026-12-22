@@ -13,7 +13,7 @@ export class QueryUsersUseCase {
   public list(actorUserId: string, criteria: UserSearchCriteria) {
     return this.unitOfWork.execute(async (context) => {
       const actor = await this.policy.requireActor(actorUserId, 'users.read', context);
-      const result = await this.directory.search(criteria, actor.isRoot ? null : actorUserId, context);
+      const result = await this.directory.search(criteria, this.policy.resolveReadScope(actor), context);
       return { ...result, page: criteria.page, pageSize: criteria.pageSize };
     });
   }
@@ -21,7 +21,7 @@ export class QueryUsersUseCase {
   public get(actorUserId: string, userId: string) {
     return this.unitOfWork.execute(async (context) => {
       const actor = await this.policy.requireActor(actorUserId, 'users.read', context);
-      await this.policy.assertInScope(actor, userId, context);
+      await this.policy.assertCanRead(actor, userId, context);
       const user = await this.directory.findDetail(userId, context);
       if (!user) throw new DomainError('NOT_FOUND', 'Usuario no encontrado.');
       return user;

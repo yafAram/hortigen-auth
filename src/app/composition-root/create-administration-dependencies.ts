@@ -27,10 +27,15 @@ export function createAdministrationDependencies(database: SqlServerConnection):
   const persistence = createIdentityPersistence(database);
   const { users, audit, unitOfWork, sessionRevocation, authorization, userStatus } = persistence;
 
-  const policy = new AccessPolicyService(users, authorization, new SqlServerHierarchyQueryRepository());
-  const directory = new SqlServerUserDirectoryRepository();
+const directory = new SqlServerUserDirectoryRepository();
   const roles = new SqlServerRoleRepository();
   const organization = new SqlServerOrganizationRepository();
+  const policy = new AccessPolicyService(
+    users,
+    authorization,
+    new SqlServerHierarchyQueryRepository(),
+    organization,
+  );
 
   return {
     users: {

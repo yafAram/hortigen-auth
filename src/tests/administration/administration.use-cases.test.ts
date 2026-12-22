@@ -8,14 +8,36 @@ import { DomainError } from '../../shared/domain/domain.errors.js';
 
 const ACTOR = 'AAAAAAAA-1111-4111-8111-111111111111';
 const TARGET = 'bbbbbbbb-2222-4222-8222-222222222222';
+const AREA_A = 'CCCCCCCC-3333-4333-8333-333333333333';
+const AREA_B = 'dddddddd-4444-4444-8444-444444444444';
 const context = { transactionId: 'test' };
 
-function build(options: { grantableBy?: string[]; inScope?: boolean; rolePermissions?: string[] } = {}) {
+interface BuildOptions {
+  grantableBy?: string[];
+  inScope?: boolean;
+  rolePermissions?: string[];
+  roles?: string[];
+  permissions?: string[];
+  activeAreas?: Record<string, string | null>;
+}
+
+function build(options: BuildOptions = {}) {
   const calls: string[] = [];
   const policy = new AccessPolicyService(
     { findById: async () => ({ status: 'ACTIVE' }) } as never,
-    { findEffectiveAuthorization: async () => ({ roles: ['MANAGER'], permissions: ['roles.assign', 'users.read'] }) },
+    {
+      findEffectiveAuthorization: async () => ({
+        roles: options.roles ?? ['MANAGER'],
+        permissions: options.permissions ?? ['roles.assign', 'users.read'],
+      }),
+    },
     { isDescendant: async () => options.inScope ?? true },
+    {
+      findActive: async (userId: string) => {
+        const areaId = options.activeAreas?.[userId.toLowerCase()] ?? options.activeAreas?.[userId] ?? null;
+        return areaId ? { areaId } : null;
+      },
+    },
   );
   const useCase = new RoleAssignmentUseCase({
     policy,
@@ -37,7 +59,7 @@ function build(options: { grantableBy?: string[]; inScope?: boolean; rolePermiss
   const assign = (userId = TARGET) =>
     useCase.assign({ actorUserId: ACTOR, userId, roleCode: 'VIEWER', expiresAtUtc: null });
 
-  return { assign, calls };
+  return { assign, calls, policy };
 }
 
 const rejects = (promise: Promise<unknown>, kind: string) =>
@@ -61,6 +83,51 @@ describe('Delegación de roles', () => {
   test('exige regla de delegación y no eleva privilegios', async () => {
     await rejects(build({ grantableBy: ['ROOT_ADMIN'] }).assign(), 'FORBIDDEN');
     await rejects(build({ rolePermissions: ['users.suspend'] }).assign(), 'FORBIDDEN');
+  });
+});
+
+describe('Alcance de lectura vs escritura por área', () => {
+  test('resuelve alcance global para ROOT_ADMIN y por jerarquía o área para otros roles', async () => {
+    const root = build({ roles: ['ROOT_ADMIN'] }).policy;
+    const rootActor = await root.requireActor(ACTOR, 'users.read', context);
+    assert.deepEqual(root.resolveReadScope(rootActor), { kind: 'GLOBAL' });
+
+    const operator = build({ roles: ['OPERATOR'] }).policy;
+    const operatorActor = await operator.requireActor(ACTOR, 'users.read', context);
+    assert.deepEqual(operator.resolveReadScope(operatorActor), {
+      kind: 'HIERARCHY_OR_SAME_AREA',
+      actorUserId: ACTOR,
+    });
+  });
+
+  test('permite lectura entre hermanos de la misma área pero conserva bloqueo en escritura', async () => {
+    const { policy } = build({
+      roles: ['ADMINISTRATOR'],
+      inScope: false,
+      activeAreas: { [ACTOR.toLowerCase()]: AREA_A, [TARGET.toLowerCase()]: AREA_A.toLowerCase() },
+    });
+    const actor = await policy.requireActor(ACTOR, 'users.read', context);
+
+    await assert.doesNotReject(policy.assertCanRead(actor, TARGET, context));
+    await rejects(policy.assertInScope(actor, TARGET, context), 'NOT_FOUND');
+  });
+
+  test('oculta usuarios de otra área o sin asignación activa', async () => {
+    const otherArea = build({
+      roles: ['OPERATOR'],
+      inScope: false,
+      activeAreas: { [ACTOR.toLowerCase()]: AREA_A, [TARGET.toLowerCase()]: AREA_B },
+    }).policy;
+    const actorA = await otherArea.requireActor(ACTOR, 'users.read', context);
+    await rejects(otherArea.assertCanRead(actorA, TARGET, context), 'NOT_FOUND');
+
+    const unassigned = build({
+      roles: ['OPERATOR'],
+      inScope: false,
+      activeAreas: { [ACTOR.toLowerCase()]: null, [TARGET.toLowerCase()]: AREA_A },
+    }).policy;
+    const actorNone = await unassigned.requireActor(ACTOR, 'users.read', context);
+    await rejects(unassigned.assertCanRead(actorNone, TARGET, context), 'NOT_FOUND');
   });
 });
 

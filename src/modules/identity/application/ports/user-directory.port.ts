@@ -1,6 +1,8 @@
 import type { TransactionContext } from '../../../../shared/application/ports/transaction-context.port.js';
 import type { User } from '../../domain/user.entity.js';
 import type { UserStatus } from '../../domain/user-status.js';
+import type { AccessScope } from '../../../../shared/application/ports/access-policy.port.js';
+
 
 export interface UserSearchCriteria {
   readonly page: number;
@@ -29,10 +31,9 @@ export interface UserDetail extends UserListItem {
 }
 
 export interface UserDirectoryPort {
-  /** scopeRootUserId = null significa alcance global. */
   search(
     criteria: UserSearchCriteria,
-    scopeRootUserId: string | null,
+    scope: AccessScope,
     context: TransactionContext,
   ): Promise<{ items: UserListItem[]; total: number }>;
   findDetail(userId: string, context: TransactionContext): Promise<UserDetail | null>;

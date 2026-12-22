@@ -1,5 +1,6 @@
 import sql from 'mssql';
 
+import type { AccessScope } from '../../../../shared/application/ports/access-policy.port.js';
 import type { TransactionContext } from '../../../../shared/application/ports/transaction-context.port.js';
 import { runSql, type SqlParams } from '../../../../shared/infrastructure/database/sql-server-query.js';
 import type {
@@ -15,7 +16,7 @@ const ACTIVE_ROLE = `ra.[RevokedAtUtc] IS NULL AND (ra.[ExpiresAtUtc] IS NULL OR
 const like = (value: string): string => `%${value.replace(/[\\%_[]/g, '\\$&')}%`;
 
 export class SqlServerUserDirectoryRepository implements UserDirectoryPort, UserMaintenancePort {
-  public async search(criteria: UserSearchCriteria, scopeRootUserId: string | null, context: TransactionContext) {
+  public async search(criteria: UserSearchCriteria, scope: AccessScope, context: TransactionContext) {
     // Solo se concatenan fragmentos fijos; los valores siempre son parámetros.
     const where = ['1 = 1'];
     const params: SqlParams = {};
@@ -24,8 +25,29 @@ export class SqlServerUserDirectoryRepository implements UserDirectoryPort, User
       params[name] = param;
     };
 
-    if (scopeRootUserId) add(`EXISTS (SELECT 1 FROM [access].[UserHierarchy] h
-      WHERE h.[AncestorUserId] = @scope AND h.[DescendantUserId] = u.[UserId])`, 'scope', [sql.UniqueIdentifier, scopeRootUserId]);
+    if (scope.kind === 'HIERARCHY') {
+      add(
+        `EXISTS (SELECT 1 FROM [access].[UserHierarchy] h
+          WHERE h.[AncestorUserId] = @scope AND h.[DescendantUserId] = u.[UserId])`,
+        'scope',
+        [sql.UniqueIdentifier, scope.actorUserId],
+      );
+    } else if (scope.kind === 'HIERARCHY_OR_SAME_AREA') {
+      add(
+        `(EXISTS (SELECT 1 FROM [access].[UserHierarchy] h
+            WHERE h.[AncestorUserId] = @scope AND h.[DescendantUserId] = u.[UserId])
+          OR EXISTS (SELECT 1 FROM [organization].[UserAssignments] actorOrg
+            JOIN [organization].[UserAssignments] targetOrg
+              ON targetOrg.[AreaId] = actorOrg.[AreaId]
+            WHERE actorOrg.[UserId] = @scope
+              AND actorOrg.[EndedAtUtc] IS NULL
+              AND targetOrg.[UserId] = u.[UserId]
+              AND targetOrg.[EndedAtUtc] IS NULL))`,
+        'scope',
+        [sql.UniqueIdentifier, scope.actorUserId],
+      );
+    }
+
     if (criteria.name) add(`u.[DisplayName] LIKE @name ESCAPE '\\'`, 'name', [sql.NVarChar(400), like(criteria.name)]);
     if (criteria.email) add(`u.[NormalizedEmail] LIKE @email ESCAPE '\\'`, 'email', [sql.NVarChar(700), like(criteria.email.toLowerCase())]);
     if (criteria.status) add('u.[Status] = @status', 'status', [sql.VarChar(40), criteria.status]);
