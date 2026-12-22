@@ -22,3 +22,5 @@ docker/openbao/tls/ca-key.pem
 *.srl
 code.zip
 api.zip
+
+/backups/openbao/
