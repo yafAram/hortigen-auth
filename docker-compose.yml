@@ -15,13 +15,22 @@ services:
       - hortigen_internal
     restart: unless-stopped
     healthcheck:
-      test:
-        - CMD-SHELL
-        - /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -Q 'SELECT 1' || exit 1
-      interval: 15s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
+  test:
+    - CMD-SHELL
+    - >-
+      SQLCMDPASSWORD="$${SQL_HEALTHCHECK_PASSWORD}"
+      /opt/mssql-tools18/bin/sqlcmd
+      -C
+      -S localhost
+      -U "$${SQL_HEALTHCHECK_USER}"
+      -d master
+      -Q "SET NOCOUNT ON; SELECT 1"
+      -b
+      -o /dev/null
+  interval: 15s
+  timeout: 5s
+  retries: 10
+  start_period: 30s
 
   redis:
     image: redis:7.4-alpine
