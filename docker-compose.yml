@@ -68,7 +68,7 @@ services:
     ports:
       - "127.0.0.1:8200:8200"
     volumes:
-      - hortigen_openbao_data:/openbao/file
+      - hortigen_openbao_data_v2:/openbao/file
       - ./docker/openbao/config:/openbao/config:ro
       - ./docker/openbao/tls:/openbao/tls:ro
       - ./docker/openbao/plugins:/openbao/plugins:ro
@@ -83,6 +83,7 @@ volumes:
   hortigen_sql_data:
   hortigen_redis_data:
   hortigen_openbao_data:
+  hortigen_openbao_data_v2:
 
 networks:
   hortigen_internal:

@@ -38,3 +38,10 @@ plugin "kms" "ocikms" {
   ]
 }
 
+# OCI KMS Auto-Unseal
+seal "ocikms" {
+  key_id              = "ocid1.key.oc1.mx-queretaro-1.ibvsvf2baafqu.abyxeljrtfxz7bde56duznuuq4ypu7owmihpst6h43rlzqxaubzgc7ui4l5q"
+  crypto_endpoint     = "https://ibvsvf2baafqu-crypto.kms.mx-queretaro-1.oci.oraclecloud.com"
+  management_endpoint = "https://ibvsvf2baafqu-management.kms.mx-queretaro-1.oci.oraclecloud.com"
+  auth_type_api_key   = true
+}
