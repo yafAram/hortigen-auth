@@ -1,5 +1,6 @@
 
 services:
+  
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: hortigen-sqlserver
@@ -7,6 +8,8 @@ services:
       ACCEPT_EULA: "Y"
       MSSQL_PID: "Developer"
       MSSQL_SA_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD es obligatoria}"
+      SQL_HEALTHCHECK_USER: "${SQL_HEALTHCHECK_USER:?SQL_HEALTHCHECK_USER es obligatoria}"
+      SQL_HEALTHCHECK_PASSWORD: "${SQL_HEALTHCHECK_PASSWORD:?SQL_HEALTHCHECK_PASSWORD es obligatoria}"
     ports:
       - "1433:1433"
     volumes:
@@ -15,22 +18,24 @@ services:
       - hortigen_internal
     restart: unless-stopped
     healthcheck:
-  test:
-    - CMD-SHELL
-    - >-
-      SQLCMDPASSWORD="$${SQL_HEALTHCHECK_PASSWORD}"
-      /opt/mssql-tools18/bin/sqlcmd
-      -C
-      -S localhost
-      -U "$${SQL_HEALTHCHECK_USER}"
-      -d master
-      -Q "SET NOCOUNT ON; SELECT 1"
-      -b
-      -o /dev/null
-  interval: 15s
-  timeout: 5s
-  retries: 10
-  start_period: 30s
+      test:
+        - CMD-SHELL
+        - >-
+          SQLCMDPASSWORD="$${SQL_HEALTHCHECK_PASSWORD}"
+          /opt/mssql-tools18/bin/sqlcmd
+          -C
+          -S localhost
+          -U "$${SQL_HEALTHCHECK_USER}"
+          -d master
+          -Q "SET NOCOUNT ON; SELECT 1"
+          -b
+          -o /dev/null
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    stop_grace_period: 30s
+
 
   redis:
     image: redis:7.4-alpine
@@ -66,6 +71,7 @@ services:
       start_period: 10s
     stop_grace_period: 30s
 
+  
   openbao:
     image: openbao/openbao:2.7.3
     container_name: hortigen-openbao
@@ -82,11 +88,21 @@ services:
       - ./docker/openbao/tls:/openbao/tls:ro
       - ./docker/openbao/plugins:/openbao/plugins:ro
       - ./.secrets/oci:/openbao/oci:ro
-
     networks:
       - hortigen_internal
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          BAO_ADDR=https://127.0.0.1:8200
+          BAO_CACERT=/openbao/tls/server-cert.pem
+          bao status -format=json > /dev/null
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
 volumes:
   hortigen_sql_data:
