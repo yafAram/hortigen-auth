@@ -71,6 +71,9 @@ services:
       - hortigen_openbao_data:/openbao/file
       - ./docker/openbao/config:/openbao/config:ro
       - ./docker/openbao/tls:/openbao/tls:ro
+      - ./docker/openbao/plugins:/openbao/plugins:ro
+      - ./.secrets/oci:/openbao/oci:ro
+
     networks:
       - hortigen_internal
     security_opt:
