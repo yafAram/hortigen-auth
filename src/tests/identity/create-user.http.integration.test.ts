@@ -7,6 +7,8 @@ import {
   test,
 } from 'node:test';
 
+import { randomUUID } from 'node:crypto';
+
 import {
   exportSPKI,
   generateKeyPair,
@@ -58,21 +60,22 @@ const fakeCreateUser = {
 } as unknown as CreateUserUseCase;
 
 async function createToken(
-  permissions: string[] = ['users.create'],
-  subject = ACTOR_ID,
+  permissions: readonly string[] = ['users.create'],
+  subject: string = ACTOR_ID,
 ): Promise<string> {
   return new SignJWT({
-    roles: ['ROOT_ADMIN'],
-    permissions,
+    sid: 'test-session-001',
+    roles: ['admin'],
+    permissions: [...permissions],
   })
     .setProtectedHeader({
       alg: 'RS256',
-      typ: 'JWT',
+      kid: 'test-key',
     })
-    .setSubject(subject)
-    .setJti(crypto.randomUUID())
     .setIssuer(ISSUER)
     .setAudience(AUDIENCE)
+    .setSubject(subject)
+    .setJti(randomUUID())
     .setIssuedAt()
     .setExpirationTime('5m')
     .sign(privateKey);
@@ -138,10 +141,14 @@ describe('HORTIGEN | Create User HTTP Security', () => {
       },
 
       jwt: {
-        issuer: ISSUER,
-        audience: AUDIENCE,
-        publicKey,
-      },
+  issuer: ISSUER,
+  audience: AUDIENCE,
+  publicKey,
+  privateKey: '',
+  accessTokenTtlSeconds: 300,
+  sessionTtlDays: 30,
+  refreshTokenTtlDays: 30,
+},
     };
 
 const identity: IdentityHttpDependencies = {
@@ -159,6 +166,25 @@ const identity: IdentityHttpDependencies = {
   mfaSecretProtector: null,
   startTotpEnrollment: null,
   verifyTotpEnrollment: null,
+  completeLoginMfa: null,
+  refreshSession: null,
+webAllowedOrigins: [],
+  logoutSession: null,
+  sessions: {
+  create: async () => undefined,
+
+  isActive: async (
+    sessionId: string,
+    userId: string,
+  ): Promise<boolean> => {
+    return (
+      sessionId === 'test-session-001' &&
+      userId === ACTOR_ID
+    );
+  },
+} as IdentityHttpDependencies['sessions'],
+  close: () => undefined,
+
 };
 
     app = await createApp({

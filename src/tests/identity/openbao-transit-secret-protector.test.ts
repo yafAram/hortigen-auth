@@ -1,5 +1,5 @@
 
-import test, { type TestContext} from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
@@ -17,50 +17,9 @@ import {
   OpenBaoUnavailableError,
 } from '../../modules/identity/infrastructure/cryptography/openbao-transit-secret-protector.js';
 
-/**
- * Crea un adaptador con un token temporal y una implementación
- * de fetch simulada.
- *
- * El token utilizado aquí es ficticio y exclusivo de las pruebas.
- */
-async function createTestProtector(
-  t: TestContext,
-  fetchImplementation: typeof fetch,
-): Promise<OpenBaoTransitSecretProtector> {
-  const directory = await mkdtemp(
-    join(tmpdir(), 'hortigen-openbao-test-'),
-  );
-
-  const tokenFile = join(directory, 'service-token');
-
-  await writeFile(
-    tokenFile,
-    'test-service-token\n',
-    {
-      encoding: 'utf8',
-      mode: 0o600,
-    },
-  );
-
-  const originalFetch = globalThis.fetch;
-
-  globalThis.fetch = fetchImplementation;
-
-  t.after(async () => {
-    globalThis.fetch = originalFetch;
-
-    await rm(directory, {
-      recursive: true,
-      force: true,
-    });
-  });
-
-  return OpenBaoTransitSecretProtector.create({
-    address: 'https://localhost:8200',
-    tokenFile,
-    keyName: 'hortigen-mfa',
-    timeoutMs: 5000,
-  });
+interface TestProtectorContext {
+  readonly protector: OpenBaoTransitSecretProtector;
+  readonly getRenewalRequestCount: () => number;
 }
 
 /**
@@ -80,6 +39,125 @@ function jsonResponse(
     },
   );
 }
+
+/**
+ * Crea un adaptador con un token temporal y una implementación
+ * de fetch simulada.
+ *
+ * Las solicitudes renew-self se responden automáticamente.
+ * Las solicitudes Transit se delegan a la implementación recibida.
+ */
+async function createTestProtector(
+  t: TestContext,
+  fetchImplementation: typeof fetch,
+): Promise<TestProtectorContext> {
+  const directory = await mkdtemp(
+    join(tmpdir(), 'hortigen-openbao-test-'),
+  );
+
+  const tokenFile = join(directory, 'service-token');
+
+  await writeFile(
+    tokenFile,
+    'test-service-token\n',
+    {
+      encoding: 'utf8',
+      mode: 0o600,
+    },
+  );
+
+  const originalFetch = globalThis.fetch;
+
+  let renewalRequestCount = 0;
+
+  globalThis.fetch = async (input, init) => {
+    const requestedUrl = String(input);
+
+    if (
+      requestedUrl.endsWith('/v1/auth/token/renew-self')
+    ) {
+      renewalRequestCount++;
+
+      assert.equal(init?.method, 'POST');
+      assert.equal(init?.redirect, 'error');
+      assert.equal(init?.cache, 'no-store');
+
+      const headers = new Headers(init?.headers);
+
+      assert.equal(
+        headers.get('x-vault-token'),
+        'test-service-token',
+      );
+
+      assert.equal(
+        headers.get('content-type'),
+        'application/json',
+      );
+
+      return jsonResponse({
+        auth: {
+          lease_duration: 3600,
+          renewable: true,
+        },
+      });
+    }
+
+    return fetchImplementation(input, init);
+  };
+
+  t.after(async () => {
+    globalThis.fetch = originalFetch;
+
+    await rm(directory, {
+      recursive: true,
+      force: true,
+    });
+  });
+
+  const protector = await OpenBaoTransitSecretProtector.create({
+    address: 'https://localhost:8200',
+    tokenFile,
+    keyName: 'hortigen-mfa',
+    timeoutMs: 5000,
+  });
+
+  return {
+    protector,
+    getRenewalRequestCount: () => renewalRequestCount,
+  };
+}
+
+test(
+  'OpenBao renueva el token antes de habilitar Transit',
+  async (t) => {
+    const fakeFetch: typeof fetch = async () => {
+      return jsonResponse({
+        data: {
+          ciphertext: 'vault:v1:VEVTVA==',
+        },
+      });
+    };
+
+    const context = await createTestProtector(
+      t,
+      fakeFetch,
+    );
+
+    assert.equal(
+      context.getRenewalRequestCount(),
+      1,
+    );
+
+    const ciphertext = await context.protector.protect(
+      'HORTIGEN_TEST_SECRET',
+    );
+
+    assert.equal(
+      ciphertext,
+      'vault:v1:VEVTVA==',
+    );
+  },
+);
 
 test(
   'OpenBao cifra un secreto y devuelve ciphertext',
@@ -108,7 +186,7 @@ test(
       });
     };
 
-    const protector = await createTestProtector(
+    const { protector } = await createTestProtector(
       t,
       fakeFetch,
     );
@@ -118,9 +196,9 @@ test(
     );
 
     assert.equal(
-  ciphertext,
-  'vault:v1:VEVTVA==',
-);
+      ciphertext,
+      'vault:v1:VEVTVA==',
+    );
 
     assert.equal(
       requestedUrl,
@@ -160,14 +238,14 @@ test(
       });
     };
 
-    const protector = await createTestProtector(
+    const { protector } = await createTestProtector(
       t,
       fakeFetch,
     );
 
     const plaintext = await protector.unprotect(
-  'vault:v1:VEVTVA==',
-);
+      'vault:v1:VEVTVA==',
+    );
 
     assert.equal(plaintext, originalSecret);
   },
@@ -183,7 +261,7 @@ test(
       );
     };
 
-    const protector = await createTestProtector(
+    const { protector } = await createTestProtector(
       t,
       fakeFetch,
     );
@@ -210,7 +288,7 @@ test(
       );
     };
 
-    const protector = await createTestProtector(
+    const { protector } = await createTestProtector(
       t,
       fakeFetch,
     );
@@ -241,7 +319,7 @@ test(
       );
     };
 
-    const protector = await createTestProtector(
+    const { protector } = await createTestProtector(
       t,
       fakeFetch,
     );
@@ -257,10 +335,12 @@ test(
   'OpenBao no acepta secretos vacíos',
   async (t) => {
     const fakeFetch: typeof fetch = async () => {
-      throw new Error('No debería realizarse una solicitud.');
+      throw new Error(
+        'No debería realizarse una solicitud Transit.',
+      );
     };
 
-    const protector = await createTestProtector(
+    const { protector } = await createTestProtector(
       t,
       fakeFetch,
     );
@@ -276,10 +356,12 @@ test(
   'OpenBao rechaza ciphertext con formato inválido',
   async (t) => {
     const fakeFetch: typeof fetch = async () => {
-      throw new Error('No debería realizarse una solicitud.');
+      throw new Error(
+        'No debería realizarse una solicitud Transit.',
+      );
     };
 
-    const protector = await createTestProtector(
+    const { protector } = await createTestProtector(
       t,
       fakeFetch,
     );

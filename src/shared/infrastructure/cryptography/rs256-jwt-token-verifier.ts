@@ -38,6 +38,29 @@ export class TokenVerificationUnavailableError extends Error {
   }
 }
 
+/**
+ * Valida identificadores obligatorios del JWT.
+ */
+function readRequiredIdentifier(
+  value: unknown,
+  claimName: string,
+): string {
+  if (
+    typeof value !== 'string' ||
+    value.trim().length === 0 ||
+    value.length > 128
+  ) {
+    throw new TokenVerificationError(
+      `El claim ${claimName} no tiene un formato válido.`,
+    );
+  }
+
+  return value;
+}
+
+/**
+ * Valida y normaliza los claims que contienen arreglos de cadenas.
+ */
 function readStringArray(
   value: unknown,
   claimName: string,
@@ -71,6 +94,7 @@ function readStringArray(
  * - Aceptar exclusivamente RS256.
  * - Verificar firma, issuer y audience.
  * - Validar claims obligatorios.
+ * - Validar el identificador de sesión (sid).
  * - Construir un principal autenticado.
  */
 export class Rs256JwtTokenVerifier implements TokenVerifierPort {
@@ -114,7 +138,13 @@ export class Rs256JwtTokenVerifier implements TokenVerifierPort {
           algorithms: ['RS256'],
           issuer: this.issuer,
           audience: this.audience,
-          requiredClaims: ['sub', 'iat', 'exp', 'jti'],
+          requiredClaims: [
+            'sub',
+            'sid',
+            'iat',
+            'exp',
+            'jti',
+          ],
         },
       );
 
@@ -122,30 +152,46 @@ export class Rs256JwtTokenVerifier implements TokenVerifierPort {
         throw new TokenVerificationError();
       }
 
+      const subject = readRequiredIdentifier(
+        payload.sub,
+        'sub',
+      );
+
+      const sessionId = readRequiredIdentifier(
+        payload.sid,
+        'sid',
+      );
+
+      const tokenId = readRequiredIdentifier(
+        payload.jti,
+        'jti',
+      );
+
       if (
-        typeof payload.sub !== 'string' ||
-        payload.sub.trim().length === 0 ||
-        payload.sub.length > 128 ||
-        typeof payload.jti !== 'string' ||
-        payload.jti.trim().length === 0 ||
-        payload.jti.length > 128 ||
         typeof payload.iat !== 'number' ||
+        !Number.isSafeInteger(payload.iat) ||
         typeof payload.exp !== 'number' ||
+        !Number.isSafeInteger(payload.exp) ||
         payload.exp <= payload.iat
       ) {
-        throw new TokenVerificationError();
+        throw new TokenVerificationError(
+          'Los claims temporales del token no son válidos.',
+        );
       }
 
       const now = Math.floor(Date.now() / 1000);
 
       // Se toleran hasta 60 segundos de diferencia de reloj.
       if (payload.iat > now + 60) {
-        throw new TokenVerificationError();
+        throw new TokenVerificationError(
+          'El token tiene una fecha de emisión futura.',
+        );
       }
 
       return {
-        subject: payload.sub,
-        tokenId: payload.jti,
+        subject,
+        sessionId,
+        tokenId,
         roles: readStringArray(payload.roles, 'roles'),
         permissions: readStringArray(
           payload.permissions,

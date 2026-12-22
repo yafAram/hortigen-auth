@@ -42,8 +42,19 @@ const CHALLENGE_TYPES: readonly AuthChallengeType[] = [
 export class SqlServerAuthChallengeRepository
   implements AuthChallengeRepositoryPort {
 
-  private static readonly TTL_MINUTES = 5;
-
+/**
+ * Tiempo de vida de cada tipo de desafío, expresado en minutos.
+ *
+ * MFA dispone de más tiempo para facilitar el uso de aplicaciones
+ * autenticadoras sin prolongar innecesariamente otros desafíos.
+ */
+private static readonly TTL_MINUTES_BY_TYPE: Readonly<
+  Record<AuthChallengeType, number>
+> = {
+  PASSWORD_CHANGE: 5,
+  MFA_ENROLLMENT: 10,
+  LOGIN_MFA: 10,
+};
   public constructor(
     private readonly database: SqlServerConnection,
   ) {}
@@ -74,10 +85,10 @@ export class SqlServerAuthChallengeRepository
       )
       .input('tokenHash', sql.Binary, input.tokenHash)
       .input(
-        'ttlMinutes',
-        sql.Int,
-        SqlServerAuthChallengeRepository.TTL_MINUTES,
-      );
+  'ttlMinutes',
+  sql.Int,
+  SqlServerAuthChallengeRepository.TTL_MINUTES_BY_TYPE[input.challengeType],
+);
 
     const result = await request.query<AuthChallengeRow>(`
       SET NOCOUNT ON;

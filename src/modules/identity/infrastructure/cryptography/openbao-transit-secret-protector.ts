@@ -1,9 +1,11 @@
 
-import { readFile } from 'node:fs/promises';
-
 import type {
   MfaSecretProtectorPort,
 } from '../../application/ports/mfa-secret-protector.port.js';
+
+import {
+  OpenBaoTokenLifecycle,
+} from './openbao-token-lifecycle.js';
 
 /**
  * Configuración necesaria para conectarse a OpenBao Transit.
@@ -30,7 +32,6 @@ interface TransitDecryptData {
 /**
  * Límites defensivos para las operaciones criptográficas.
  */
-const MAX_TOKEN_LENGTH = 8192;
 const MAX_SECRET_BYTES = 4096;
 const MAX_CIPHERTEXT_LENGTH = 8192;
 const MAX_RESPONSE_BYTES = 16 * 1024;
@@ -61,7 +62,7 @@ export class OpenBaoConfigurationError extends Error {
  * Adaptador de infraestructura para OpenBao Transit.
  *
  * Responsabilidades:
- * - Cargar el token desde un archivo protegido.
+ * - Delegar la gestión del token a OpenBaoTokenLifecycle.
  * - Comunicarse exclusivamente mediante HTTPS.
  * - Cifrar y descifrar secretos MFA.
  * - Limitar tiempos de espera y tamaño de respuestas.
@@ -74,20 +75,40 @@ export class OpenBaoTransitSecretProtector
 
   private constructor(
     private readonly address: string,
-    private readonly token: string,
+    private readonly tokenLifecycle: OpenBaoTokenLifecycle,
     private readonly keyName: string,
     private readonly timeoutMs: number,
   ) {}
 
   /**
-   * Construye el adaptador y carga el token de servicio.
+   * Construye el adaptador e inicia el ciclo de vida del token.
+   *
+   * Valida toda la configuración antes de acceder al archivo
+   * de credenciales o iniciar las renovaciones.
    */
   public static async create(
     config: OpenBaoTransitConfig,
   ): Promise<OpenBaoTransitSecretProtector> {
+    if (
+      !/^[A-Za-z0-9_-]{1,128}$/.test(config.keyName) ||
+      !Number.isInteger(config.timeoutMs) ||
+      config.timeoutMs < 1000 ||
+      config.timeoutMs > 120000 ||
+      config.tokenFile.trim().length === 0
+    ) {
+      throw new OpenBaoConfigurationError();
+    }
+
+    // Validar HTTPS antes de inicializar el ciclo de vida.
     let parsedAddress: URL;
 
     try {
+      if (
+        config.address.trim() !== config.address
+      ) {
+        throw new Error();
+      }
+
       parsedAddress = new URL(config.address);
     } catch {
       throw new OpenBaoConfigurationError();
@@ -104,38 +125,41 @@ export class OpenBaoTransitSecretProtector
       throw new OpenBaoConfigurationError();
     }
 
-    if (
-      !/^[A-Za-z0-9_-]{1,128}$/.test(config.keyName) ||
-      !Number.isInteger(config.timeoutMs) ||
-      config.timeoutMs < 1000 ||
-      config.timeoutMs > 120000 ||
-      config.tokenFile.trim().length === 0
-    ) {
-      throw new OpenBaoConfigurationError();
-    }
-
-    let token: string;
+    let tokenLifecycle: OpenBaoTokenLifecycle;
 
     try {
-      token = (await readFile(config.tokenFile, 'utf8')).trim();
+      tokenLifecycle = await OpenBaoTokenLifecycle.create({
+        address: parsedAddress.origin,
+        tokenFile: config.tokenFile,
+        timeoutMs: config.timeoutMs,
+      });
     } catch {
-      throw new OpenBaoConfigurationError();
+      throw new OpenBaoUnavailableError();
     }
 
-    if (
-      token.length === 0 ||
-      token.length > MAX_TOKEN_LENGTH ||
-      /[\r\n]/.test(token)
-    ) {
-      throw new OpenBaoConfigurationError();
+    // No habilitar Transit hasta validar la renovación inicial.
+    try {
+      await tokenLifecycle.start();
+    } catch {
+      tokenLifecycle.stop();
+      throw new OpenBaoUnavailableError();
     }
 
     return new OpenBaoTransitSecretProtector(
       parsedAddress.origin,
-      token,
+      tokenLifecycle,
       config.keyName,
       config.timeoutMs,
     );
+  }
+
+  /**
+   * Detiene el ciclo de renovación del token.
+   *
+   * Debe invocarse durante el apagado ordenado de la aplicación.
+   */
+  public stop(): void {
+    this.tokenLifecycle.stop();
   }
 
   /**
@@ -234,9 +258,10 @@ export class OpenBaoTransitSecretProtector
   /**
    * Ejecuta una operación autenticada contra Transit.
    *
-   * No se realizan reintentos automáticos:
-   * los fallos deben propagarse para que el caso de uso
-   * pueda fallar de forma segura y controlada.
+   * Obtiene el token activo en cada solicitud para utilizar
+   * la credencial administrada por OpenBaoTokenLifecycle.
+   *
+   * No se realizan reintentos automáticos de operaciones Transit.
    */
   private async request<T>(
     operation: 'encrypt' | 'decrypt',
@@ -250,7 +275,7 @@ export class OpenBaoTransitSecretProtector
           headers: {
             'content-type': 'application/json',
             accept: 'application/json',
-            'x-vault-token': this.token,
+            'x-vault-token': this.tokenLifecycle.getToken(),
           },
           body: JSON.stringify(body),
           signal: AbortSignal.timeout(this.timeoutMs),

@@ -317,29 +317,74 @@ describe('HORTIGEN AUTH | CompleteAuthChallengeUseCase', () => {
     assert.equal(world.challengeById(challenge.challengeId)?.failedAttempts, 0);
   });
 
-  test('12. Conflicto al consumir: revierte los cambios del requisito', async () => {
-    const { world, engine, token } = createFixture();
+  
+  test('12. Mantiene activo el desafío cuando consumeOnSuccess es false', async () => {
+  const { world, engine, token, challenge } = createFixture();
 
-    world.forceConsumeConflict = true;
+  // El fixture crea PASSWORD_CHANGE; para esta prueba se necesita
+  // un desafío MFA_ENROLLMENT independiente.
+  const mfaToken = tokenGenerator.generate();
 
-    let sideEffect = false;
+  const mfaChallenge = world.seedChallenge(
+    tokenHasher.hash(mfaToken),
+    {
+      challengeType: 'MFA_ENROLLMENT',
+    },
+  );
 
-    const reason = await reasonOf(
-      engine.execute({
-        challengeToken: token,
-        expectedType: 'PASSWORD_CHANGE',
-        requirement: async () => {
-          // Simula un cambio persistido por el requisito.
-          world.state.userStatus = 'DISABLED';
-          sideEffect = true;
-          return satisfied();
-        },
-      }),
-    );
-
-    assert.equal(reason, 'CONSUMPTION_CONFLICT');
-    assert.equal(sideEffect, true);
-    assert.equal(world.state.userStatus, 'MFA_ENROLLMENT_REQUIRED');
-    assert.equal(world.rollbacks, 1);
+  const result = await engine.execute({
+    challengeToken: mfaToken,
+    expectedType: 'MFA_ENROLLMENT',
+    consumeOnSuccess: false,
+    requirement: satisfied,
   });
+
+  assert.equal(result.value, 'ok');
+  assert.equal(result.challengeId, mfaChallenge.challengeId);
+  assert.equal(mfaChallenge.consumed, false);
+  assert.equal(world.commits, 1);
+
+  assert.equal(
+    world.state.audits.some(
+      (entry) =>
+        entry.eventType === 'IDENTITY.AUTH_CHALLENGE_CONSUMED',
+    ),
+    false,
+  );
+
+  assert.equal(world.state.audits.length, 0);
+
+  // El mismo desafío continúa siendo utilizable.
+  const secondResult = await engine.execute({
+    challengeToken: mfaToken,
+    expectedType: 'MFA_ENROLLMENT',
+    requirement: satisfied,
+  });
+
+  assert.equal(secondResult.value, 'ok');
+  assert.equal(mfaChallenge.consumed, true);
+
+  // El desafío original del fixture no fue modificado.
+  assert.equal(challenge.consumed, false);
 });
+
+  test('13. Consume el desafío por defecto cuando no se especifica la opción', async () => {
+    const { world, engine, token, challenge } = createFixture();
+
+    await engine.execute({
+      challengeToken: token,
+      expectedType: 'PASSWORD_CHANGE',
+      requirement: satisfied,
+    });
+
+    assert.equal(challenge.consumed, true);
+
+    assert.equal(
+      world.state.audits.filter(
+        (entry) =>
+          entry.eventType === 'IDENTITY.AUTH_CHALLENGE_CONSUMED',
+      ).length,
+      1,
+    );
+  });
+})

@@ -1,6 +1,6 @@
 {
   "name": "hortigen-auth",
-  "version": "0.3.0",
+  "version": "0.4.1",
   "private": true,
   "description": "API MODULAR DE IDENTIDAD Y CONTROL DE ACCESOS",
   "type": "module",
@@ -15,7 +15,8 @@
     "test": "npm run build && node --test dist/tests",
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
     "bootstrap:root": "tsx src/modules/identity/presentation/cli/bootstrap-root-admin.cli.ts",
-    "test:security": "npm run build && node --test dist/tests/identity/create-user.use-case.test.js dist/tests/identity/create-user.http.integration.test.js dist/tests/identity/http-security.integration.test.js dist/tests/shared/rs256-authentication.test.js"
+    "test:security": "npm run build && node --test dist/tests/identity/create-user.use-case.test.js dist/tests/identity/create-user.http.integration.test.js dist/tests/identity/http-security.integration.test.js dist/tests/shared/rs256-authentication.test.js",
+    "dev:win": "powershell -NoProfile -ExecutionPolicy Bypass -File ./dev.ps1"
   },
   "dependencies": {
     "@fastify/rate-limit": "^11.3.0",

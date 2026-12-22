@@ -42,11 +42,16 @@ function createTestConfig(databaseEnabled: boolean): AppConfig {
       connectionTimeoutMs: 1000,
       requestTimeoutMs: 1000,
     },
-    jwt: {
+
+  jwt: {
     issuer: 'https://auth.hortigen.local',
     audience: 'hortigen-api',
     publicKey: '',
-    },
+    privateKey: '',
+    accessTokenTtlSeconds: 300,
+    sessionTtlDays: 30,
+    refreshTokenTtlDays: 30,
+},
 
         rateLimit: {
       redisUrl: '',

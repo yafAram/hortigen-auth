@@ -1,6 +1,12 @@
 
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import {
+  after,
+  before,
+  describe,
+  test,
+} from 'node:test';
 
 import {
   exportSPKI,
@@ -8,30 +14,42 @@ import {
   SignJWT,
 } from 'jose';
 
+import type {
+  UserSessionRepositoryPort,
+} from '../../modules/identity/application/ports/user-session.repository.port.js';
+
 import type { AppConfig } from '../../app/config/environment.js';
+
 import { createApp } from '../../app/composition-root/create-app.js';
 
 const ISSUER = 'https://auth.hortigen.local';
 const AUDIENCE = 'hortigen-api';
 
+const TEST_SESSION_ID = 'test-session-001';
+const TEST_USER_ID = 'test-user-001';
+
 let app: Awaited<ReturnType<typeof createApp>>;
 let privateKey: CryptoKey;
 
+/**
+ * Genera un JWT de acceso firmado con RS256.
+ */
 async function createAccessToken(
-  permissions: string[],
+  permissions: readonly string[],
 ): Promise<string> {
   return new SignJWT({
-    roles: ['ADMINISTRATOR'],
-    permissions,
+    sid: TEST_SESSION_ID,
+    roles: ['admin'],
+    permissions: [...permissions],
   })
     .setProtectedHeader({
       alg: 'RS256',
       typ: 'JWT',
     })
-    .setSubject('test-user-001')
-    .setJti(crypto.randomUUID())
     .setIssuer(ISSUER)
     .setAudience(AUDIENCE)
+    .setSubject(TEST_USER_ID)
+    .setJti(randomUUID())
     .setIssuedAt()
     .setExpirationTime('5m')
     .sign(privateKey);
@@ -70,35 +88,59 @@ describe('RS256 Authentication Guards', () => {
       },
 
       openBao: {
-  enabled: false,
-  address: "https://localhost:8200",
-  tokenFile: ".secrets/openbao-token",
-  keyName: "hortigen-mfa",
-  timeoutMs: 5000,
-},
+        enabled: false,
+        address: 'https://localhost:8200',
+        tokenFile: '.secrets/openbao-token',
+        keyName: 'hortigen-mfa',
+        timeoutMs: 5000,
+      },
 
       jwt: {
         issuer: ISSUER,
         audience: AUDIENCE,
         publicKey,
+        privateKey: '',
+        accessTokenTtlSeconds: 300,
+        sessionTtlDays: 30,
+        refreshTokenTtlDays: 30,
       },
 
+      rateLimit: {
+        redisUrl: '',
+        trustedProxyIps: [],
+      },
+    };
 
-      
-        rateLimit: {
-      redisUrl: '',
-      trustedProxyIps: [],
-    },
+    /**
+     * Repositorio de sesiones simulado.
+     * Solamente reconoce la sesión y usuario de esta prueba.
+     */
+    const sessionRepository: UserSessionRepositoryPort = {
+      create: async () => undefined,
+
+      isActive: async (
+        sessionId: string,
+        userId: string,
+      ): Promise<boolean> => {
+        return (
+          sessionId === TEST_SESSION_ID &&
+          userId === TEST_USER_ID
+        );
+      },
     };
 
     app = await createApp({
       config,
+      sessionRepository,
       database: {
         ping: async () => true,
         close: async () => undefined,
       },
     });
 
+    /**
+     * Endpoint protegido únicamente por autenticación.
+     */
     app.get(
       '/__test/protected',
       {
@@ -112,6 +154,9 @@ describe('RS256 Authentication Guards', () => {
       }),
     );
 
+    /**
+     * Endpoint protegido por autenticación y permiso.
+     */
     app.get(
       '/__test/users',
       {
@@ -158,60 +203,64 @@ describe('RS256 Authentication Guards', () => {
 
     assert.deepEqual(response.json(), {
       authenticated: true,
-      subject: 'test-user-001',
+      subject: TEST_USER_ID,
     });
   });
 
-  
-test('Rechaza tokens modificados o con firma inválida', async () => {
-  const token = await createAccessToken([
-    'identity.users.read',
-  ]);
+  test('Rechaza tokens modificados o con firma inválida', async () => {
+    const token = await createAccessToken([
+      'identity.users.read',
+    ]);
 
-  const [header, payload, signature] = token.split('.');
+    const [header, payload, signature] = token.split('.');
 
-  assert.ok(header);
-  assert.ok(payload);
-  assert.ok(signature);
+    assert.ok(header);
+    assert.ok(payload);
+    assert.ok(signature);
 
-  // Alteramos el primer carácter de la firma.
-  // Esto modifica los bytes representados por Base64URL.
-  const modifiedSignature =
-    `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
+    // Modifica la firma para simular un token manipulado.
+    const modifiedSignature =
+      `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
 
-  const modifiedToken =
-    `${header}.${payload}.${modifiedSignature}`;
+    const modifiedToken =
+      `${header}.${payload}.${modifiedSignature}`;
 
-  assert.notEqual(modifiedToken, token);
+    assert.notEqual(modifiedToken, token);
 
-  const response = await app.inject({
-    method: 'GET',
-    url: '/__test/protected',
-    headers: {
-      authorization: `Bearer ${modifiedToken}`,
-    },
+    const response = await app.inject({
+      method: 'GET',
+      url: '/__test/protected',
+      headers: {
+        authorization: `Bearer ${modifiedToken}`,
+      },
+    });
+
+    assert.equal(response.statusCode, 401);
   });
 
-  assert.equal(response.statusCode, 401);
-});
-
-
   test('Rechaza un token expirado', async () => {
+    const now = Math.floor(Date.now() / 1000);
+
+    /**
+     * El token se emite con iat y exp en el pasado.
+     * Así evitamos depender de una espera de tiempo
+     * durante la ejecución de la prueba.
+     */
     const token = await new SignJWT({
+      sid: TEST_SESSION_ID,
+      roles: ['admin'],
       permissions: ['identity.users.read'],
     })
       .setProtectedHeader({
         alg: 'RS256',
         typ: 'JWT',
       })
-      .setSubject('test-user-001')
-      .setJti(crypto.randomUUID())
       .setIssuer(ISSUER)
       .setAudience(AUDIENCE)
-      .setIssuedAt(Math.floor(Date.now() / 1000) - 120)
-      .setExpirationTime(
-        Math.floor(Date.now() / 1000) - 60,
-      )
+      .setSubject(TEST_USER_ID)
+      .setJti(randomUUID())
+      .setIssuedAt(now - 120)
+      .setExpirationTime(now - 60)
       .sign(privateKey);
 
     const response = await app.inject({

@@ -4,6 +4,14 @@ import { randomUUID } from 'node:crypto';
 import rateLimit from '@fastify/rate-limit';
 import { Redis } from 'ioredis';
 
+import {
+  createAppResourceShutdown,
+} from './app-resource-shutdown.js';
+
+import type {
+  UserSessionRepositoryPort,
+} from '../../modules/identity/application/ports/user-session.repository.port.js';
+
 import Fastify, {
   LogController,
   type FastifyInstance,
@@ -20,10 +28,15 @@ import {
 } from '../../shared/infrastructure/cryptography/rs256-jwt-token-verifier.js';
 
 import { createSecurityGuards } from '../../shared/presentation/http/authentication-guard.js';
+import { registerCors } from '../../shared/presentation/http/cors.js';
 import { registerErrorHandler } from '../../shared/presentation/http/error-handler.js';
 
 import { registerHealthRoutes } from '../../modules/health/presentation/health.routes.js';
 import { registerIdentityRoutes } from '../../modules/identity/presentation/http/identity.routes.js';
+import { registerUserAdminRoutes } from '../../modules/identity/presentation/http/user-admin.routes.js';
+import { registerAccessRoutes } from '../../modules/access/presentation/http/access.routes.js';
+import { registerOrganizationRoutes } from '../../modules/organization/presentation/http/organization.routes.js';
+import type { AdministrationDependencies } from './create-administration-dependencies.js';
 
 export interface DatabaseHealthPort {
   ping(): Promise<boolean>;
@@ -34,6 +47,15 @@ export interface AppDependencies {
   readonly config: AppConfig;
   readonly database?: DatabaseHealthPort;
   readonly identity?: IdentityHttpDependencies;
+  /** Usuarios, roles y organización. Requiere la migración 006. */
+  readonly administration?: AdministrationDependencies;
+    /**
+   * Permite inyectar el repositorio de sesiones cuando la
+   * aplicación se compone sin registrar el módulo Identity.
+   *
+   * En la configuración normal, se utiliza identity.sessions.
+   */
+  readonly sessionRepository?: UserSessionRepositoryPort;
 }
 
 /**
@@ -134,34 +156,71 @@ export async function createApp(
         : false,
   });
 
-  app.addHook('onClose', async () => {
-    try {
-      await database.close();
-    } finally {
-      if (redisClient) {
-        if (redisClient.status === 'ready') {
-          await redisClient.quit();
-        } else {
-          redisClient.disconnect();
-        }
+  
+  /**
+   * Liberación ordenada de recursos al cerrar Fastify.
+   *
+   * Se garantiza la liberación de Identity incluso si falla
+   * el cierre de SQL Server o Redis.
+   */
+  app.addHook(
+  'onClose',
+  createAppResourceShutdown({
+    closeDatabase: () => database.close(),
+
+    closeRateLimitStore: async () => {
+      if (!redisClient) {
+        return;
       }
-    }
-  });
+
+      if (redisClient.status === 'ready') {
+        await redisClient.quit();
+        return;
+      }
+
+      redisClient.disconnect();
+    },
+
+    closeIdentity: () => {
+      dependencies.identity?.close();
+    },
+  }),
+);
+
 
   try {
     registerErrorHandler(app);
+    registerCors(app, config.webAllowedOrigins ?? [], config.nodeEnv);
 
     const tokenVerifier =
       config.jwt.publicKey.trim().length > 0
         ? await Rs256JwtTokenVerifier.create(config.jwt)
         : new UnavailableTokenVerifier();
 
-    app.decorateRequest('auth', null);
+app.decorateRequest('auth', null);
 
-    app.decorate(
-      'security',
-      createSecurityGuards(tokenVerifier),
-    );
+/*
+ * Repositorio de sesiones.
+ *
+ * Prioridad:
+ * 1. Repositorio proporcionado por el módulo Identity.
+ * 2. Repositorio inyectado explícitamente.
+ * 3. null: las rutas protegidas responderán 503.
+ *
+ * Nunca se omite la validación de sesiones.
+ */
+const sessionRepository =
+  dependencies.identity?.sessions ??
+  dependencies.sessionRepository ??
+  null;
+
+app.decorate(
+  'security',
+  createSecurityGuards(
+    tokenVerifier,
+    sessionRepository,
+  ),
+);
 
     /*
      * Health endpoints.
@@ -238,13 +297,30 @@ export async function createApp(
             }),
           });
 
-          await registerIdentityRoutes(
-            scope,
-            identityDependencies,
-          );
+          // Los módulos comparten el límite de solicitudes de este ámbito.
+          const administration = dependencies.administration;
+
+          await scope.register(async (identity) => {
+            await registerIdentityRoutes(identity, identityDependencies);
+
+            if (administration) {
+              await registerUserAdminRoutes(identity, administration.users);
+            }
+          }, { prefix: '/identity' });
+
+          if (administration) {
+            await scope.register(
+              async (access) => registerAccessRoutes(access, administration.access),
+              { prefix: '/access' },
+            );
+            await scope.register(
+              async (organization) => registerOrganizationRoutes(organization, administration.organization),
+              { prefix: '/organization' },
+            );
+          }
         },
         {
-          prefix: '/api/v1/identity',
+          prefix: '/api/v1',
         },
       );
     }

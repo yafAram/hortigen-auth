@@ -6,6 +6,10 @@ import type {
 } from 'fastify';
 
 import type {
+  UserSessionRepositoryPort,
+} from '../../../modules/identity/application/ports/user-session.repository.port.js';
+
+import type {
   AuthenticatedPrincipal,
   TokenVerifierPort,
 } from '../../application/ports/token-verifier.port.js';
@@ -53,9 +57,10 @@ function extractBearerToken(
     throw HttpError.unauthorized();
   }
 
-  const match = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.exec(
-    authorization,
-  );
+  const match =
+    /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.exec(
+      authorization,
+    );
 
   if (!match?.[1]) {
     throw HttpError.unauthorized();
@@ -65,33 +70,68 @@ function extractBearerToken(
 }
 
 /**
- * Construye los guards HTTP a partir del puerto de verificación.
+ * Construye los guards HTTP.
  *
  * authenticate:
- * Verifica el JWT y establece request.auth.
+ * - Verifica la firma y los claims del JWT.
+ * - Comprueba que la sesión exista y permanezca activa.
+ * - Establece request.auth.
  *
  * requirePermissions:
- * Exige que el principal autenticado tenga todos los permisos
- * solicitados.
+ * - Exige que el principal autenticado tenga todos
+ *   los permisos solicitados.
  */
 export function createSecurityGuards(
   tokenVerifier: TokenVerifierPort,
+  sessions: UserSessionRepositoryPort | null,
 ): SecurityGuards {
-  const authenticate: preHandlerHookHandler = async (request) => {
+  const authenticate: preHandlerHookHandler = async (
+    request,
+  ) => {
+    /*
+     * Sin repositorio de sesiones no es posible garantizar
+     * que el token pertenezca a una sesión vigente.
+     *
+     * Se rechaza el acceso sin intentar autenticar.
+     */
+    if (!sessions) {
+      throw HttpError.serviceUnavailable();
+    }
+
     const token = extractBearerToken(request);
 
     try {
-      request.auth = await tokenVerifier.verify(token);
-    } catch (error: unknown) {
-      if (error instanceof TokenVerificationUnavailableError) {
-        throw HttpError.serviceUnavailable();
-      }
+      const principal = await tokenVerifier.verify(token);
 
-      if (error instanceof TokenVerificationError) {
+      const active = await sessions.isActive(
+        principal.sessionId,
+        principal.subject,
+      );
+
+      if (!active) {
         throw HttpError.unauthorized();
       }
 
-      // Los errores inesperados no se disfrazan como errores de JWT.
+      request.auth = principal;
+    } catch (error: unknown) {
+      if (
+        error instanceof TokenVerificationUnavailableError
+      ) {
+        throw HttpError.serviceUnavailable();
+      }
+
+      if (
+        error instanceof TokenVerificationError ||
+        error instanceof HttpError
+      ) {
+        throw HttpError.unauthorized();
+      }
+
+      /*
+       * Los errores de SQL u otra infraestructura
+       * no deben convertirse en errores 401.
+       * Se propagan al manejador global de errores.
+       */
       throw error;
     }
   };

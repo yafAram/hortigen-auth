@@ -1,4 +1,7 @@
-import type { TransactionContext } from '../../../../shared/application/ports/transaction-context.port.js';
+
+import type {
+  TransactionContext,
+} from '../../../../shared/application/ports/transaction-context.port.js';
 
 /**
  * Motivos admitidos por CK_UserSessions_RevokeReason.
@@ -13,21 +16,36 @@ export type SessionRevokeReason =
   | 'MFA_RESET';
 
 /**
- * Revocación masiva de sesiones de un usuario.
+ * Puerto de persistencia para revocar sesiones.
  *
- * Etapa 1: solo lo necesario para el cambio de contraseña.
- * La Etapa 5 (módulo `sessions`) ampliará este contrato.
+ * Todas las operaciones deben ejecutarse dentro de
+ * una transacción proporcionada por UnitOfWork.
  */
 export interface SessionRevocationRepositoryPort {
   /**
-   * Revoca todas las sesiones activas del usuario y los refresh tokens
-   * asociados. Devuelve el número de sesiones revocadas.
+   * Revoca todas las sesiones activas de un usuario
+   * y sus refresh tokens asociados.
    *
-   * Debe ejecutarse dentro de una transacción.
+   * Se utiliza, por ejemplo, al cambiar una contraseña.
    */
   revokeAllForUser(
     userId: string,
     reason: SessionRevokeReason,
     context: TransactionContext,
   ): Promise<number>;
+
+  /**
+   * Revoca una sesión específica y todos sus refresh tokens.
+   *
+   * La combinación sessionId/userId evita que una sesión
+   * pueda revocarse usando una identidad distinta.
+   *
+   * Devuelve true cuando la sesión fue revocada.
+   */
+  revokeSession(
+    sessionId: string,
+    userId: string,
+    reason: SessionRevokeReason,
+    context: TransactionContext,
+  ): Promise<boolean>;
 }

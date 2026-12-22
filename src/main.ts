@@ -8,6 +8,10 @@ import {
 } from './app/composition-root/create-identity-http-dependencies.js';
 
 import {
+  createAdministrationDependencies,
+} from './app/composition-root/create-administration-dependencies.js';
+
+import {
   SqlServerConnection,
 } from './shared/infrastructure/database/sql-server-connection.js';
 
@@ -34,6 +38,7 @@ async function main(): Promise<void> {
       config,
       database,
       identity,
+      administration: createAdministrationDependencies(database),
     });
 
     let isShuttingDown = false;

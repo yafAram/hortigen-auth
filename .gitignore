@@ -20,3 +20,8 @@ docker/openbao/tls/ca-key.pem
 
 # Archivos de certificados auxiliares
 *.srl
+code.zip
+api.zip
+
+/backups/openbao/
+contexto_api.txt

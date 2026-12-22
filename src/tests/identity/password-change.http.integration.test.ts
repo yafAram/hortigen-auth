@@ -47,11 +47,15 @@ function createTestConfig(): AppConfig {
       requestTimeoutMs: 1000,
     },
 
-    jwt: {
-      issuer: 'https://auth.hortigen.local',
-      audience: 'hortigen-api',
-      publicKey: '',
-    },
+   jwt: {
+  issuer: 'https://auth.hortigen.local',
+  audience: 'hortigen-api',
+  publicKey: '',
+  privateKey: '',
+  accessTokenTtlSeconds: 300,
+  sessionTtlDays: 30,
+  refreshTokenTtlDays: 30,
+},
 
     rateLimit: {
       redisUrl: '',
@@ -87,6 +91,7 @@ async function createHarness(executor: ChangePasswordExecutor) {
     verifyTotpEnrollment: null,
     mfaSecretProtector: null,
     startTotpEnrollment: null,
+    close: () => undefined,
   } as unknown as IdentityHttpDependencies;
 
   return createApp({

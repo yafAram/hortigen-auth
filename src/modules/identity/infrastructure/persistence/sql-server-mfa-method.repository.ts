@@ -6,7 +6,9 @@ import type {
   CreatePendingMfaMethodInput,
   PendingMfaMethod,
   ConfirmPendingMfaMethodInput,
+  VerifiedMfaMethod,
 } from '../../application/ports/mfa-method.repository.port.js';
+
 
 import { MfaMethodAlreadyExistsError } from '../../domain/mfa.errors.js';
 
@@ -152,6 +154,95 @@ export class SqlServerMfaMethodRepository
       throw error;
     }
   }
+  
+  
+  public async findVerifiedTotpByUserId(
+    userId: string,
+  ): Promise<VerifiedMfaMethod | null> {
+    const request = this.database.getPool().request();
+
+    request.input(
+      'userId',
+      sql.UniqueIdentifier,
+      userId,
+    );
+
+    const result = await request.query<{
+      MfaMethodId: string;
+      UserId: string;
+      SecretCiphertext: Buffer;
+      EncryptionKeyVersion: string;
+    }>(`
+      SELECT TOP (1)
+        [MfaMethodId],
+        [UserId],
+        [SecretCiphertext],
+        [EncryptionKeyVersion]
+      FROM [identity].[MfaMethods]
+      WHERE [UserId] = @userId
+        AND [MethodType] = 'TOTP'
+        AND [VerifiedAtUtc] IS NOT NULL
+        AND [RevokedAtUtc] IS NULL
+        AND [IsPrimary] = 1
+      ORDER BY [VerifiedAtUtc] DESC;
+    `);
+
+    const row = result.recordset[0];
+
+    if (!row) {
+      return null;
+    }
+
+    return {
+      mfaMethodId: row.MfaMethodId,
+      userId: row.UserId,
+      secretCiphertext: row.SecretCiphertext.toString('utf8'),
+      encryptionKeyVersion: row.EncryptionKeyVersion,
+    };
+  }
+
+  public async updateLastAcceptedTotpStep(
+    mfaMethodId: string,
+    userId: string,
+    timeStep: number,
+    context: TransactionContext,
+  ): Promise<boolean> {
+    if (
+      !Number.isSafeInteger(timeStep) ||
+      timeStep < 0
+    ) {
+      throw new Error('El intervalo TOTP no es válido.');
+    }
+
+    const request = new sql.Request(
+      this.getTransaction(context),
+    );
+
+    request
+      .input('mfaMethodId', sql.UniqueIdentifier, mfaMethodId)
+      .input('userId', sql.UniqueIdentifier, userId)
+      .input('timeStep', sql.BigInt, timeStep);
+
+    const result = await request.query<{ MfaMethodId: string }>(`
+      UPDATE [identity].[MfaMethods]
+      SET
+        [LastAcceptedTotpStep] = @timeStep,
+        [LastUsedAtUtc] = SYSUTCDATETIME()
+      OUTPUT inserted.[MfaMethodId]
+      WHERE [MfaMethodId] = @mfaMethodId
+        AND [UserId] = @userId
+        AND [MethodType] = 'TOTP'
+        AND [VerifiedAtUtc] IS NOT NULL
+        AND [RevokedAtUtc] IS NULL
+        AND (
+          [LastAcceptedTotpStep] IS NULL
+          OR [LastAcceptedTotpStep] < @timeStep
+        );
+    `);
+
+    return result.recordset.length === 1;
+  }
+
 
   public async findPendingByUserId(
     userId: string,

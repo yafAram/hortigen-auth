@@ -12,10 +12,14 @@ const testConfig: AppConfig = {
   logLevel: 'silent',
 
   jwt: {
-    issuer: 'https://auth.hortigen.local',
-    audience: 'hortigen-api',
-    publicKey: '',
-  },
+  issuer: 'https://auth.hortigen.local',
+  audience: 'hortigen-api',
+  publicKey: '',
+  privateKey: '',
+  accessTokenTtlSeconds: 300,
+  sessionTtlDays: 30,
+  refreshTokenTtlDays: 30,
+},
 
     rateLimit: {
     redisUrl: '',
